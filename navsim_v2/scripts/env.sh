@@ -1,0 +1,5 @@
+export NUPLAN_MAP_VERSION="nuplan-maps-v1.0"
+export NUPLAN_MAPS_ROOT="/fs/scratch/datasets/cr_dlp_motional_non_commercial/navsim/maps"
+export NAVSIM_EXP_ROOT="/fs/scratch/rb-bd-dlp-rng-dl01-cr-tfx/driving/tfx-202/users/hyc6sgh/ykl/proj/Drive-JEPA/exp"
+export OPENSCENE_DATA_ROOT="/fs/scratch/datasets/cr_dlp_motional_non_commercial/navsim"
+export NAVSIM_DEVKIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/navsim_v2"

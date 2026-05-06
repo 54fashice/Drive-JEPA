@@ -91,6 +91,8 @@ pip install -r requirements.txt
 cd navsim_v1 && pip install -e . # Or cd navsim_v2 && pip install -e . 
 ```
 
+If your environment later drifts to NumPy 2.x, the pinned `opencv-python==4.9.0.80` / `nuplan-devkit` stack will fail to import. Restore the supported ABI with `pip install 'numpy==1.24.0'`.
+
 The tutorial below using perception-based setting on navsim v1 as an example. The process is similar for perception-free setting and navsim v2.
 
 ## Cache features

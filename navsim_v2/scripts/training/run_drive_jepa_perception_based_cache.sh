@@ -1,5 +1,8 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "$SCRIPT_DIR/../check_numpy_compat.sh"
+
 export NAVSIM_DEVKIT_ROOT=$(pwd)
 
 python navsim/planning/script/run_dataset_caching.py \

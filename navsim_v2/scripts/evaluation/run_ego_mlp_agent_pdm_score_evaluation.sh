@@ -1,3 +1,6 @@
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "$SCRIPT_DIR/../check_numpy_compat.sh"
+
 TRAIN_TEST_SPLIT=navtest
 CHECKPOINT=/path/to/ego_status_mlp.ckpt
 

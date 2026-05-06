@@ -1,9 +1,84 @@
+import os
 import torch
 from torch.cuda.amp import custom_bwd, custom_fwd
 from torch.autograd.function import Function, once_differentiable
+import warnings
+from mmcv.ops.multi_scale_deform_attn import multi_scale_deformable_attn_pytorch
 from mmcv.utils import ext_loader
 ext_module = ext_loader.load_ext(
     '_ext', ['ms_deform_attn_backward', 'ms_deform_attn_forward'])
+
+_WARNED_FALLBACK_REASONS = set()
+
+
+def _warn_pytorch_fallback(reason: str) -> None:
+    if reason in _WARNED_FALLBACK_REASONS:
+        return
+    warnings.warn(
+        f"Using the PyTorch multi-scale deformable attention fallback because {reason}.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+    _WARNED_FALLBACK_REASONS.add(reason)
+
+
+def _should_use_pytorch_fallback(value: torch.Tensor) -> bool:
+    if not (torch.cuda.is_available() and value.is_cuda):
+        return True
+
+    impl = os.environ.get("NAVSIM_MS_DEFORM_ATTN_IMPL", "").strip().lower()
+    if impl in {"pytorch", "torch"}:
+        _warn_pytorch_fallback("NAVSIM_MS_DEFORM_ATTN_IMPL is set to pytorch")
+        return True
+    if impl in {"cuda", "ext"}:
+        return False
+
+    device_index = value.device.index
+    if device_index is None:
+        device_index = torch.cuda.current_device()
+    major, _ = torch.cuda.get_device_capability(device_index)
+    if major >= 9:
+        _warn_pytorch_fallback("the current GPU is Hopper-class and the custom CUDA kernel is unstable there")
+        return True
+    return False
+
+
+def apply_multi_scale_deformable_attn(
+    value,
+    value_spatial_shapes,
+    value_level_start_index,
+    sampling_locations,
+    attention_weights,
+    im2col_step,
+):
+    if _should_use_pytorch_fallback(value):
+        return multi_scale_deformable_attn_pytorch(
+            value,
+            value_spatial_shapes,
+            sampling_locations,
+            attention_weights,
+        )
+
+    multi_scale_deformable_attn_function = MultiScaleDeformableAttnFunction_fp32
+    try:
+        return multi_scale_deformable_attn_function.apply(
+            value,
+            value_spatial_shapes,
+            value_level_start_index,
+            sampling_locations,
+            attention_weights,
+            im2col_step,
+        )
+    except RuntimeError as exc:
+        if "ms_deformable_im2col_cuda" not in str(exc) and "invalid configuration argument" not in str(exc):
+            raise
+        _warn_pytorch_fallback(f"the custom CUDA kernel failed with: {exc}")
+        return multi_scale_deformable_attn_pytorch(
+            value,
+            value_spatial_shapes,
+            sampling_locations,
+            attention_weights,
+        )
 
 
 class MultiScaleDeformableAttnFunction_fp16(Function):

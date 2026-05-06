@@ -5,6 +5,7 @@ import logging
 import hydra
 from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
+import torch
 from torch.utils.data import DataLoader
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
@@ -88,6 +89,8 @@ def main(cfg: DictConfig) -> None:
     Main entrypoint for training an agent.
     :param cfg: omegaconf dictionary
     """
+
+    torch.set_float32_matmul_precision("high")
 
     pl.seed_everything(cfg.seed, workers=True)
     logger.info(f"Global Seed set to {cfg.seed}")

@@ -1,7 +1,9 @@
 from navsim.planning.simulation.planner.pdm_planner.simulation_v2.pdm_simulator import PDMSimulator
 from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
+from pathlib import Path
 import lzma
 import pickle
+import warnings
 from navsim.evaluate.pdm_score import transform_trajectory, fast_transform_trajectory, get_trajectory_as_array
 from navsim.common.dataclasses import Trajectory
 from navsim.planning.metric_caching.metric_cache import MetricCache
@@ -20,6 +22,7 @@ simulator = PDMSimulator(proposal_sampling)
 config = PDMScorerConfig( )
 scorer = PDMScorer(proposal_sampling, config)
 traffic_agents_policy = LogReplayTrafficAgents(simulator.proposal_sampling)
+_MISSING_SCORE_INDEX_WARNINGS = set()
 
 
 def get_scores(args):
@@ -29,6 +32,39 @@ def load_metric_cache(metric_cache_path) -> MetricCache:
     with lzma.open(metric_cache_path, "rb") as f:
         metric_cache: MetricCache = pickle.load(f)
     return metric_cache
+
+
+def resolve_scores_index_path(metric_cache_path) -> Path:
+    metric_cache_path = Path(metric_cache_path)
+    cache_root_name = "train_metric_cache_v2_pruned"
+    target_root_name = "anchors_scores_index_v2"
+
+    if cache_root_name in metric_cache_path.parts:
+        root_index = metric_cache_path.parts.index(cache_root_name)
+        return Path(
+            *metric_cache_path.parts[:root_index],
+            target_root_name,
+            *metric_cache_path.parts[root_index + 1 : -1],
+            metric_cache_path.name + ".npy",
+        )
+
+    return Path(str(metric_cache_path).replace(cache_root_name, target_root_name) + ".npy")
+
+
+def load_scores_index(metric_cache_path) -> np.ndarray:
+    scores_index_path = resolve_scores_index_path(metric_cache_path)
+    if not scores_index_path.is_file():
+        warning_key = str(scores_index_path)
+        if warning_key not in _MISSING_SCORE_INDEX_WARNINGS:
+            warnings.warn(
+                f"Missing anchors score index file: {scores_index_path}. Falling back to trajectory loss without anchor pseudo targets.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            _MISSING_SCORE_INDEX_WARNINGS.add(warning_key)
+        return np.empty((0,), dtype=np.int64)
+
+    return np.load(scores_index_path)
 
 def before_score_proposals(metric_cache: MetricCache, poses, initial_ego_state):
     initial_ego_state = metric_cache.ego_state
@@ -51,8 +87,7 @@ def before_score_proposals(metric_cache: MetricCache, poses, initial_ego_state):
 
 def get_sub_score( metric_cache_path,poses,test):
     metric_cache = load_metric_cache(metric_cache_path)
-    scores_index_path = str(metric_cache_path).replace('train_metric_cache_v2_pruned', 'anchors_scores_index_v2')
-    scores_index = np.load(scores_index_path + '.npy')
+    scores_index = load_scores_index(metric_cache_path)
 
     simulated_states = before_score_proposals(metric_cache, poses, metric_cache.ego_state) 
     # infer traffic agents policy and update future observation

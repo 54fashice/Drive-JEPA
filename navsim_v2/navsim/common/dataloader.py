@@ -249,9 +249,33 @@ class MetricCacheLoader:
         metadata_dir = cache_path / "metadata"
         metadata_file = [file for file in metadata_dir.iterdir() if ".csv" in str(file)][0]
         with open(str(metadata_file), "r") as f:
-            cache_paths = f.read().splitlines()[1:]
-        metric_cache_dict = {cache_path.split("/")[-2]: cache_path for cache_path in cache_paths}
+            cache_paths = [line.strip() for line in f.read().splitlines()[1:] if line.strip()]
+
+        resolved_cache_paths = [self._resolve_cache_path(cache_path, raw_cache_path) for raw_cache_path in cache_paths]
+        metric_cache_dict = {resolved_cache_path.parent.name: resolved_cache_path for resolved_cache_path in resolved_cache_paths}
         return metric_cache_dict
+
+    @staticmethod
+    def _resolve_cache_path(cache_root: Path, raw_cache_path: str) -> Path:
+        """Map metadata entries from other machines back onto the local cache root when possible."""
+        candidate_path = Path(raw_cache_path)
+        if candidate_path.exists():
+            return candidate_path
+
+        cache_root_name = cache_root.name
+        candidate_parts = candidate_path.parts
+        if cache_root_name in candidate_parts:
+            root_index = candidate_parts.index(cache_root_name)
+            relocated_path = cache_root.joinpath(*candidate_parts[root_index + 1 :])
+            if relocated_path.exists():
+                return relocated_path
+
+        if len(candidate_parts) >= 4:
+            relocated_path = cache_root.joinpath(*candidate_parts[-4:])
+            if relocated_path.exists():
+                return relocated_path
+
+        return candidate_path
 
     @property
     def tokens(self) -> List[str]:

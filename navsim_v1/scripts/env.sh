@@ -1,7 +1,5 @@
 export NUPLAN_MAP_VERSION="nuplan-maps-v1.0"
-export MY_HOME=/home/linhan/projects/
-export NUPLAN_MAPS_ROOT="$MY_HOME/navsim_workspace/dataset/maps"
-export NAVSIM_EXP_ROOT="$MY_HOME/navsim_workspace/exp"
-export OPENSCENE_DATA_ROOT="$MY_HOME/navsim_workspace/dataset"
-# export NAVSIM_DEVKIT_ROOT="$MY_HOME/navsim_workspace/navsim"
-export NAVSIM_DEVKIT_ROOT=$(pwd)
+export NUPLAN_MAPS_ROOT="/fs/scratch/datasets/cr_dlp_motional_non_commercial/navsim/maps"
+export NAVSIM_EXP_ROOT="/fs/scratch/rb-bd-dlp-rng-dl01-cr-tfx/driving/tfx-202/users/hyc6sgh/ykl/proj/Drive-JEPA/exp"
+export OPENSCENE_DATA_ROOT="/fs/scratch/datasets/cr_dlp_motional_non_commercial/navsim"
+export NAVSIM_DEVKIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/navsim_v1"

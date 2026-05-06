@@ -59,6 +59,7 @@ def move_all_modules_to_gpu(instance):
         if isinstance(attr, nn.Module):
             setattr(instance, attr_name, attr.cuda())
 
+
 def run_pdm_score(
     args: List[Dict[str, Union[List[str], DictConfig]]]
 ) -> List[pd.DataFrame]:
@@ -108,6 +109,7 @@ def run_pdm_score(
         logger.info(
             f"Processing scenario {idx + 1} / {len(tokens_to_evaluate)} in thread_id={thread_id}, node_id={node_id}"
         )
+        metric_cache = None
         try:
             metric_cache_path = metric_cache_loader.metric_cache_paths[token]
             with lzma.open(metric_cache_path, "rb") as f:
@@ -147,12 +149,22 @@ def run_pdm_score(
             score_row["ego_simulated_states"] = [
                 ego_simulated_states
             ]  # used for two-frames extended comfort
+            score_row["error_type"] = pd.NA
+            score_row["error_message"] = pd.NA
+            score_row["error_traceback"] = pd.NA
 
-        except Exception:
-            logger.warning(f"----------- Agent failed for token {token}:")
-            traceback.print_exc()
+        except Exception as exc:
+            error_traceback = traceback.format_exc()
+            logger.exception("----------- Agent failed for token %s", token)
             score_row = pd.DataFrame([PDMResults.get_empty_results()])
             score_row["valid"] = False
+            score_row["error_type"] = type(exc).__name__
+            score_row["error_message"] = str(exc)
+            score_row["error_traceback"] = error_traceback
+            if metric_cache is not None:
+                score_row["log_name"] = metric_cache.log_name
+                score_row["frame_type"] = metric_cache.scene_type
+                score_row["start_time"] = metric_cache.timepoint.time_s
         score_row["token"] = token
 
         pdm_results.append(score_row)
@@ -393,28 +405,74 @@ def compute_final_scores(pdm_score_df: pd.DataFrame) -> pd.DataFrame:
     :return: A new DataFrame with the computed final scores.
     """
     pdm_score_df = pdm_score_df.copy()
-    two_frame_scores = pdm_score_df["two_frame_extended_comfort"].to_numpy()
+    pdm_score_df["score"] = np.nan
 
-    weighted_metrics = np.stack(pdm_score_df["weighted_metrics"].to_numpy())
-    weighted_metrics_array = np.stack(pdm_score_df["weighted_metrics_array"].to_numpy())
+    valid_row_indices = []
+    weighted_metric_rows = []
+    weighted_metric_weight_rows = []
+    expected_shape = None
 
-    for i, val in enumerate(two_frame_scores):
-        if pd.isna(val):
-            weighted_metrics[i, WeightedMetricIndex.TWO_FRAME_EXTENDEND_COMFORT] = 0
-            weighted_metrics_array[
-                i, WeightedMetricIndex.TWO_FRAME_EXTENDEND_COMFORT
-            ] = 0
-        else:
-            weighted_metrics[i, WeightedMetricIndex.TWO_FRAME_EXTENDEND_COMFORT] = val
+    for row_index, metric_value, metric_weight_value in zip(
+        pdm_score_df.index,
+        pdm_score_df["weighted_metrics"],
+        pdm_score_df["weighted_metrics_array"],
+    ):
+        if np.isscalar(metric_value) or np.isscalar(metric_weight_value):
+            continue
 
-    weighted_metric_scores = (weighted_metrics * weighted_metrics_array).sum(axis=1)
-    weighted_metric_scores /= weighted_metrics_array.sum(axis=1)
+        metric_row = np.asarray(metric_value, dtype=np.float64)
+        metric_weight_row = np.asarray(metric_weight_value, dtype=np.float64)
+        if (
+            metric_row.ndim != 1
+            or metric_weight_row.ndim != 1
+            or metric_row.shape != metric_weight_row.shape
+        ):
+            continue
 
-    final_scores = (
-        pdm_score_df["multiplicative_metrics_prod"].to_numpy() * weighted_metric_scores
-    )
+        if expected_shape is None:
+            expected_shape = metric_row.shape
+        if metric_row.shape != expected_shape:
+            continue
 
-    pdm_score_df["score"] = final_scores
+        valid_row_indices.append(row_index)
+        weighted_metric_rows.append(metric_row.copy())
+        weighted_metric_weight_rows.append(metric_weight_row.copy())
+
+    if len(valid_row_indices) != len(pdm_score_df):
+        logger.warning(
+            "Skipping final score aggregation for %s rows with invalid weighted metrics.",
+            len(pdm_score_df) - len(valid_row_indices),
+        )
+
+    if valid_row_indices:
+        two_frame_scores = pdm_score_df.loc[
+            valid_row_indices, "two_frame_extended_comfort"
+        ].to_numpy()
+        weighted_metrics = np.stack(weighted_metric_rows)
+        weighted_metrics_array = np.stack(weighted_metric_weight_rows)
+
+        for i, val in enumerate(two_frame_scores):
+            if pd.isna(val):
+                weighted_metrics[i, WeightedMetricIndex.TWO_FRAME_EXTENDEND_COMFORT] = 0
+                weighted_metrics_array[
+                    i, WeightedMetricIndex.TWO_FRAME_EXTENDEND_COMFORT
+                ] = 0
+            else:
+                weighted_metrics[i, WeightedMetricIndex.TWO_FRAME_EXTENDEND_COMFORT] = val
+
+        weight_sums = weighted_metrics_array.sum(axis=1)
+        weighted_metric_scores = np.full(len(valid_row_indices), np.nan, dtype=np.float64)
+        nonzero_weight_mask = weight_sums > 0
+        weighted_metric_scores[nonzero_weight_mask] = (
+            (weighted_metrics * weighted_metrics_array).sum(axis=1)[nonzero_weight_mask]
+            / weight_sums[nonzero_weight_mask]
+        )
+
+        final_scores = (
+            pdm_score_df.loc[valid_row_indices, "multiplicative_metrics_prod"].to_numpy()
+            * weighted_metric_scores
+        )
+        pdm_score_df.loc[valid_row_indices, "score"] = final_scores
 
     pdm_score_df.drop(
         columns=[
@@ -543,7 +601,7 @@ def main(cfg: DictConfig) -> None:
     num_sucessful_scenarios = pdm_score_df["valid"].sum()
     num_failed_scenarios = len(pdm_score_df) - num_sucessful_scenarios
     if num_failed_scenarios > 0:
-        failed_tokens = pdm_score_df[not pdm_score_df["valid"]]["token"].to_list()
+        failed_tokens = pdm_score_df[~pdm_score_df["valid"]]["token"].to_list()
     else:
         failed_tokens = []
 
@@ -560,43 +618,97 @@ def main(cfg: DictConfig) -> None:
         )
     ]
 
+    scenario_results_df = pdm_score_df.copy()
+    valid_results_df = scenario_results_df[scenario_results_df["valid"]]
+
     # Calculate average score
-    average_row = pdm_score_df[score_cols].mean(skipna=True)
+    average_row = scenario_results_df[score_cols].mean(skipna=True)
     average_row["token"] = "average_all_frames"
-    average_row["valid"] = pdm_score_df["valid"].all()
+    average_row["valid"] = scenario_results_df["valid"].all()
+
+    average_valid_row = valid_results_df[score_cols].mean(skipna=True)
+    average_valid_row["token"] = "average_valid_frames"
+    average_valid_row["valid"] = True
 
     # Calculate pseudo closed loop score with weighted average
     pseudo_closed_loop_row = calculate_weighted_average_score(
-        pdm_score_df[score_cols + ["weight"]]
+        scenario_results_df[score_cols + ["weight"]]
     )
     pseudo_closed_loop_row["token"] = "pseudo_closed_loop"
     pseudo_closed_loop_row["valid"] = pseudo_closed_loop_valid
 
     # Original frames average
-    original_frames = pdm_score_df[
-        pdm_score_df["frame_type"] == SceneFrameType.ORIGINAL
+    original_frames = scenario_results_df[
+        scenario_results_df["frame_type"] == SceneFrameType.ORIGINAL
     ]
     average_original_row = original_frames[score_cols].mean(skipna=True)
     average_original_row["token"] = "average_expert_frames"
     average_original_row["valid"] = original_frames["valid"].all()
 
+    valid_original_frames = original_frames[original_frames["valid"]]
+    average_valid_original_row = valid_original_frames[score_cols].mean(skipna=True)
+    average_valid_original_row["token"] = "average_valid_expert_frames"
+    average_valid_original_row["valid"] = True
+
     # append average and pseudo closed loop scores
-    pdm_score_df = pdm_score_df[["token", "valid"] + score_cols]
+    pdm_score_df = scenario_results_df[["token", "valid"] + score_cols].copy()
     pdm_score_df.loc[len(pdm_score_df)] = average_row
+    pdm_score_df.loc[len(pdm_score_df)] = average_valid_row
     pdm_score_df.loc[len(pdm_score_df)] = pseudo_closed_loop_row
     pdm_score_df.loc[len(pdm_score_df)] = average_original_row
+    pdm_score_df.loc[len(pdm_score_df)] = average_valid_original_row
 
     save_path = Path(cfg.output_dir)
     timestamp = datetime.now().strftime("%Y.%m.%d.%H.%M.%S")
-    pdm_score_df.to_csv(save_path / f"{timestamp}.csv")
+    results_path = save_path / f"{timestamp}.csv"
+    summary_path = save_path / f"{timestamp}_summary.csv"
+    failure_details_path = save_path / f"{timestamp}_failures.csv"
+    pdm_score_df.to_csv(results_path)
+
+    summary_df = pd.DataFrame(
+        [
+            {
+                "num_total_scenarios": len(scenario_results_df),
+                "num_successful_scenarios": int(num_sucessful_scenarios),
+                "num_failed_scenarios": int(num_failed_scenarios),
+                "success_rate": float(num_sucessful_scenarios / len(scenario_results_df)),
+                "failed_rate": float(num_failed_scenarios / len(scenario_results_df)),
+                "average_score_valid_only": float(valid_results_df["score"].mean(skipna=True)),
+                "average_score_original_valid_only": float(
+                    valid_original_frames["score"].mean(skipna=True)
+                ),
+                "pseudo_closed_loop_score": float(pseudo_closed_loop_row.get("score", np.nan)),
+                "pseudo_closed_loop_valid": bool(pseudo_closed_loop_valid),
+            }
+        ]
+    )
+    summary_df.to_csv(summary_path, index=False)
+
+    if num_failed_scenarios > 0:
+        failure_columns = [
+            "token",
+            "log_name",
+            "frame_type",
+            "start_time",
+            "valid",
+            "error_type",
+            "error_message",
+            "error_traceback",
+        ]
+        scenario_results_df.loc[
+            ~scenario_results_df["valid"],
+            [column for column in failure_columns if column in scenario_results_df.columns],
+        ].to_csv(failure_details_path, index=False)
 
     logger.info(
         f"""
         Finished running evaluation.
             Number of successful scenarios: {num_sucessful_scenarios}.
             Number of failed scenarios: {num_failed_scenarios}.
-            Final average score of valid results: {pdm_score_df['score'].mean()}.
-            Results are stored in: {save_path / f"{timestamp}.csv"}.
+            Final average score of valid results: {valid_results_df['score'].mean(skipna=True)}.
+            Results are stored in: {results_path}.
+            Summary is stored in: {summary_path}.
+            Failure details are stored in: {failure_details_path if num_failed_scenarios > 0 else 'N/A'}.
         """
     )
 

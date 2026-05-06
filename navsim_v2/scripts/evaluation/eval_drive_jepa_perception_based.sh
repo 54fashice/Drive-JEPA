@@ -1,5 +1,8 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "$SCRIPT_DIR/../check_numpy_compat.sh"
+
 export NAVSIM_DEVKIT_ROOT=$(pwd)
 
 CHECKPOINT="${NAVSIM_EXP_ROOT}/Drive-JEPA-cache/drive_jepa_perception_based_agent_vitl_v2.ckpt"
@@ -15,7 +18,7 @@ agent=drive_jepa_perception_based_agent \
 agent.config.latent=False \
 worker=single_machine_thread_pool \
 worker.max_workers=4 \
-worker.use_process_pool=true \
+worker.use_process_pool=false \
 agent.checkpoint_path=$CHECKPOINT \
 metric_cache_path=$CACHE_PATH \
 experiment_name=eval_reproduce_drive_jepa_perception_based_agent_v2
