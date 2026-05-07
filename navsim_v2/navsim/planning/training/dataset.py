@@ -1,9 +1,10 @@
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from pathlib import Path
 import logging
 import pickle
 import gzip
 import os
+import tempfile
 
 import torch
 from tqdm import tqdm
@@ -14,18 +15,57 @@ from navsim.planning.training.abstract_feature_target_builder import AbstractFea
 logger = logging.getLogger(__name__)
 
 
+class CacheLoadError(RuntimeError):
+    """Raised when a cached feature/target file exists but cannot be decoded."""
+
+    def __init__(self, path: Path, original_error: Exception):
+        self.path = path
+        self.original_error = original_error
+        super().__init__(f"Failed to load cache file {path}: {original_error}")
+
+
+def _is_valid_cache_file(path: Path) -> bool:
+    """A cache file is usable only if it exists and is non-empty."""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def load_feature_target_from_pickle(path: Path) -> Dict[str, torch.Tensor]:
     """Helper function to load pickled feature/target from path."""
-    with gzip.open(path, "rb") as f:
-        data_dict: Dict[str, torch.Tensor] = pickle.load(f)
-    return data_dict
+    try:
+        with gzip.open(path, "rb") as f:
+            data_dict: Dict[str, torch.Tensor] = pickle.load(f)
+        return data_dict
+    except (EOFError, gzip.BadGzipFile, pickle.UnpicklingError, OSError) as exc:
+        raise CacheLoadError(path, exc) from exc
 
 
 def dump_feature_target_to_pickle(path: Path, data_dict: Dict[str, torch.Tensor]) -> None:
     """Helper function to save feature/target to pickle."""
     # Use compresslevel = 1 to compress the size but also has fast write and read.
-    with gzip.open(path, "wb", compresslevel=1) as f:
-        pickle.dump(data_dict, f)
+    temp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            delete=False,
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+        ) as raw_file:
+            temp_path = Path(raw_file.name)
+            with gzip.GzipFile(fileobj=raw_file, mode="wb", compresslevel=1) as gzip_file:
+                pickle.dump(data_dict, gzip_file)
+            raw_file.flush()
+            os.fsync(raw_file.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
 
 
 class CacheOnlyDataset(torch.utils.data.Dataset):
@@ -48,6 +88,7 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
         super().__init__()
         assert Path(cache_path).is_dir(), f"Cache path {cache_path} does not exist!"
         self._cache_path = Path(cache_path)
+        self._corrupt_tokens: Set[str] = set()
 
         if log_names is not None:
             self.log_names = [Path(log_name) for log_name in log_names if (self._cache_path / log_name).is_dir()]
@@ -76,7 +117,21 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
         :param idx: index of sample to load.
         :return: tuple of feature and target dictionary
         """
-        return self._load_scene_with_token(self.tokens[idx])
+        if not self.tokens:
+            raise RuntimeError(f"No valid cached samples were found under {self._cache_path}.")
+
+        start_idx = idx % len(self.tokens)
+        for attempt in range(len(self.tokens)):
+            token = self.tokens[(start_idx + attempt) % len(self.tokens)]
+            if token in self._corrupt_tokens:
+                continue
+            try:
+                return self._load_scene_with_token(token)
+            except CacheLoadError as exc:
+                self._corrupt_tokens.add(token)
+                logger.warning("Skipping corrupt cached token %s: %s", token, exc)
+
+        raise RuntimeError(f"Unable to load any valid cached sample under {self._cache_path}; remaining cache entries appear corrupt.")
 
     @staticmethod
     def _load_valid_caches(
@@ -102,7 +157,7 @@ class CacheOnlyDataset(torch.utils.data.Dataset):
                 found_caches: List[bool] = []
                 for builder in feature_builders + target_builders:
                     data_dict_path = token_path / (builder.get_unique_name() + ".gz")
-                    found_caches.append(data_dict_path.is_file())
+                    found_caches.append(_is_valid_cache_file(data_dict_path))
                 if all(found_caches):
                     valid_cache_paths[token_path.name] = token_path
 
@@ -177,7 +232,7 @@ class Dataset(torch.utils.data.Dataset):
                     found_caches: List[bool] = []
                     for builder in feature_builders + target_builders:
                         data_dict_path = token_path / (builder.get_unique_name() + ".gz")
-                        found_caches.append(data_dict_path.is_file())
+                        found_caches.append(_is_valid_cache_file(data_dict_path))
                     if all(found_caches):
                         valid_cache_paths[token_path.name] = token_path
 
@@ -275,8 +330,12 @@ class Dataset(torch.utils.data.Dataset):
             assert (
                 token in self._valid_cache_paths.keys()
             ), f"The token {token} has not been cached yet, please call cache_dataset first!"
-
-            features, targets = self._load_scene_with_token(token)
+            try:
+                features, targets = self._load_scene_with_token(token)
+            except CacheLoadError as exc:
+                logger.warning("Recomputing corrupt cache token %s: %s", token, exc)
+                self._cache_scene_with_token(token)
+                features, targets = self._load_scene_with_token(token)
         else:
             scene = self._scene_loader.get_scene_from_token(self._scene_loader.tokens[idx])
             agent_input = scene.get_agent_input()

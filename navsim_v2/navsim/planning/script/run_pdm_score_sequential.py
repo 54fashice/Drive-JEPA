@@ -349,9 +349,9 @@ def calculate_two_frame_extended_comfort(
     results = []
     interval_length = proposal_sampling.interval_length  # Default: 0.1s
 
-    grouped_logs = score_df[score_df["frame_type"] == SceneFrameType.ORIGINAL].groupby(
-        "log_name"
-    )
+    grouped_logs = score_df[
+        (score_df["frame_type"] == SceneFrameType.ORIGINAL) & score_df["valid"]
+    ].groupby("log_name")
 
     for log_name, group_df in grouped_logs:
         group_df = group_df.sort_values(by="start_time").reset_index(drop=True)
@@ -437,6 +437,7 @@ def compute_final_scores(pdm_score_df: pd.DataFrame) -> pd.DataFrame:
     ):
         if np.isscalar(metric_value) or np.isscalar(metric_weight_value):
             continue
+
 
         metric_row = np.asarray(metric_value, dtype=np.float64)
         metric_weight_row = np.asarray(metric_weight_value, dtype=np.float64)

@@ -331,9 +331,9 @@ def calculate_two_frame_extended_comfort(
     results = []
     interval_length = proposal_sampling.interval_length  # Default: 0.1s
 
-    grouped_logs = score_df[score_df["frame_type"] == SceneFrameType.ORIGINAL].groupby(
-        "log_name"
-    )
+    grouped_logs = score_df[
+        (score_df["frame_type"] == SceneFrameType.ORIGINAL) & score_df["valid"]
+    ].groupby("log_name")
 
     for log_name, group_df in grouped_logs:
         group_df = group_df.sort_values(by="start_time").reset_index(drop=True)
@@ -354,6 +354,39 @@ def calculate_two_frame_extended_comfort(
 
                 current_states = current_row["ego_simulated_states"]
                 next_states = next_row["ego_simulated_states"]
+
+                if np.isscalar(current_states) or np.isscalar(next_states):
+                    two_frame_comfort = np.nan
+                    next_token = next_row["token"]
+                    results.append(
+                        {
+                            "current_token": current_row["token"],
+                            "next_token": next_token,
+                            "two_frame_extended_comfort": two_frame_comfort,
+                        }
+                    )
+                    continue
+
+                current_states = np.asarray(current_states)
+                next_states = np.asarray(next_states)
+
+                if (
+                    current_states.ndim < 2
+                    or next_states.ndim < 2
+                    or current_states.shape != next_states.shape
+                    or overlap_start <= 0
+                    or overlap_start >= current_states.shape[0]
+                ):
+                    two_frame_comfort = np.nan
+                    next_token = next_row["token"]
+                    results.append(
+                        {
+                            "current_token": current_row["token"],
+                            "next_token": next_token,
+                            "two_frame_extended_comfort": two_frame_comfort,
+                        }
+                    )
+                    continue
 
                 # Ensure they have the same shape
                 assert (
