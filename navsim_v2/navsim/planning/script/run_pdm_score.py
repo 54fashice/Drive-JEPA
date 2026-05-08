@@ -202,6 +202,8 @@ def validate_two_stage_mapping(
     two_stage_mapping: Dict[str, List[str]],
     validate_start_times: bool = True,
 ) -> None:
+    valid_score_df = score_df[score_df["valid"]]
+
     # make sure all tokens are unique
     all_tokens = [
         token for tokens in two_stage_mapping.values() for token in tokens
@@ -211,31 +213,31 @@ def validate_two_stage_mapping(
     ), "Tokens in the two stage mapping are not unique."
 
     # make sure all tokens are in the score dataframe
-    assert set(all_tokens) == set(score_df["token"]), (
-        f"Tokens in the two stage aggregation mapping and the results are not the same. "
-        f"Missing tokens in the mapping: {set(all_tokens) - set(score_df['token'])}."
-        f"Missing tokens in the results: {set(score_df['token']) - set(all_tokens)}."
+    assert set(all_tokens) == set(valid_score_df["token"]), (
+        f"Tokens in the two stage aggregation mapping and the valid results are not the same. "
+        f"Missing tokens in the mapping: {set(all_tokens) - set(valid_score_df['token'])}."
+        f"Missing valid tokens in the results: {set(valid_score_df['token']) - set(all_tokens)}."
     )
 
     # make sure subsequent tokens belong to the same log
     # make sure first stage and second stage tokens are 4s apart
     for first_stage_token, second_stage_tokens in two_stage_mapping.items():
-        first_stage_log_name = score_df[score_df["token"] == first_stage_token].iloc[0][
-            "log_name"
-        ]
+        first_stage_log_name = valid_score_df[
+            valid_score_df["token"] == first_stage_token
+        ].iloc[0]["log_name"]
         if validate_start_times:
-            first_stage_start_time = score_df[
-                score_df["token"] == first_stage_token
+            first_stage_start_time = valid_score_df[
+                valid_score_df["token"] == first_stage_token
             ].iloc[0]["start_time"]
         else:
             first_stage_start_time = 0.0
         for second_stage_token in second_stage_tokens:
-            second_stage_log_name = score_df[
-                score_df["token"] == second_stage_token
+            second_stage_log_name = valid_score_df[
+                valid_score_df["token"] == second_stage_token
             ].iloc[0]["log_name"]
             if validate_start_times:
-                second_stage_start_time = score_df[
-                    score_df["token"] == second_stage_token
+                second_stage_start_time = valid_score_df[
+                    valid_score_df["token"] == second_stage_token
                 ].iloc[0]["start_time"]
             else:
                 second_stage_start_time = 4.0
@@ -255,11 +257,11 @@ def validate_two_stage_mapping(
     second_stage_tokens = [
         token for tokens in two_stage_mapping.values() for token in tokens
     ]
-    first_stage_types = score_df.loc[
-        score_df["token"].isin(first_stage_tokens), "frame_type"
+    first_stage_types = valid_score_df.loc[
+        valid_score_df["token"].isin(first_stage_tokens), "frame_type"
     ]
-    second_stage_types = score_df.loc[
-        score_df["token"].isin(second_stage_tokens), "frame_type"
+    second_stage_types = valid_score_df.loc[
+        valid_score_df["token"].isin(second_stage_tokens), "frame_type"
     ]
     assert (
         first_stage_types == SceneFrameType.ORIGINAL
@@ -618,12 +620,13 @@ def main(cfg: DictConfig) -> None:
 
         # calculate weights for pseudo closed loop using config
         weights = calculate_pseudo_closed_loop_weights(
-            pdm_score_df, two_stage_mapping=two_stage_mapping
+            pdm_score_df[pdm_score_df["valid"]], two_stage_mapping=two_stage_mapping
         )
-        assert len(weights) == len(
-            pdm_score_df
-        ), "Couldn't calculate weights for all tokens."
-        pdm_score_df = pdm_score_df.merge(weights, on="token")
+        assert len(weights) == int(
+            pdm_score_df["valid"].sum()
+        ), "Couldn't calculate weights for all valid tokens."
+        pdm_score_df = pdm_score_df.merge(weights, on="token", how="left")
+        pdm_score_df["weight"] = pdm_score_df["weight"].fillna(0.0)
         pseudo_closed_loop_valid = True
     except Exception:
         logger.warning("----------- Failed to calculate pseudo closed-loop weights:")

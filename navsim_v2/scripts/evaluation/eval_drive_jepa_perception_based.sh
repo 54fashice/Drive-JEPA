@@ -5,7 +5,7 @@ bash "$SCRIPT_DIR/../check_numpy_compat.sh"
 
 export NAVSIM_DEVKIT_ROOT=$(pwd)
 
-CHECKPOINT="${NAVSIM_EXP_ROOT}/Drive-JEPA-cache/drive_jepa_perception_based_agent_vitl_v2.ckpt"
+CHECKPOINT="${NAVSIM_EXP_ROOT}/train_drive_jepa_perception_based_agent/2026.05.07.06.52.11/checkpoints/best_epoch12.ckpt"
 # Or you can use the ckpt trained by yourself.
 
 CACHE_PATH="${NAVSIM_EXP_ROOT}/Drive-JEPA-cache/metric_cache_v2"

@@ -19,7 +19,6 @@ from .score_module.scorer import Scorer
 from .traj_refiner import Traj_refiner
 
 proposal_sampling = TrajectorySampling(num_poses=40, interval_length=0.1)
-simulator = PDMSimulator(proposal_sampling)
 
 class DriveJEPAModel(nn.Module):
     def __init__(self, config: DriveJEPAConfig):
@@ -36,6 +35,7 @@ class DriveJEPAModel(nn.Module):
         self._trajectory_head = nn.ModuleList([shared_refiner for _ in range(config.ref_num)])
 
         self.scorer = Scorer(config)
+        self._simulator = PDMSimulator(proposal_sampling)
 
         self.transform = self.make_transform()
 
@@ -107,14 +107,18 @@ class DriveJEPAModel(nn.Module):
         # TODO: 1. simulate states; 2. calculate EC; 3. Calibrate pdm_score
         trajectory_states = []
         for model_trajectory in proposals.squeeze():
-            pred_states = fast_transform_trajectory(Trajectory(model_trajectory.float().cpu().numpy()), simulator.proposal_sampling, initial_ego_state)
+            pred_states = fast_transform_trajectory(
+                Trajectory(model_trajectory.float().cpu().numpy()),
+                self._simulator.proposal_sampling,
+                initial_ego_state,
+            )
             trajectory_states.append(pred_states)
 
         trajectory_states = np.stack(trajectory_states, axis=0)
         extended = np.zeros((*trajectory_states.shape[:-1], 11), dtype=trajectory_states.dtype)
         extended[:, :, :3] = trajectory_states
         
-        simulated_states = simulator.simulate_proposals(extended, initial_ego_state)#32,41,11
+        simulated_states = self._simulator.simulate_proposals(extended, initial_ego_state)  # 32,41,11
         
         for idx, sim_state in enumerate(simulated_states):
             interval_length = 0.1
