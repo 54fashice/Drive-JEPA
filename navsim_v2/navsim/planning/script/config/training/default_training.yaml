@@ -20,6 +20,11 @@ use_cache_without_dataset: false # load the training samples from the cache. sce
 force_cache_computation: true
 seed: 0
 
+# Resume restores model weights, optimizer, epoch, and global step.
+# Load only initializes model weights and starts a fresh training run.
+resume_ckpt_path: null
+load_ckpt_path: null
+
 dataloader:
   params:
     batch_size: 64  # number of samples per batch

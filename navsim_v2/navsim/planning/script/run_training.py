@@ -1,4 +1,4 @@
-from typing import Tuple
+from typing import Any, Optional, Tuple
 from pathlib import Path
 import logging
 
@@ -21,6 +21,32 @@ logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/training"
 CONFIG_NAME = "default_training"
+
+
+def _normalize_ckpt_path(ckpt_path: Any) -> Optional[str]:
+    """Treat null and empty strings as disabled checkpoint options."""
+    if ckpt_path is None:
+        return None
+
+    ckpt_path = str(ckpt_path).strip()
+    return ckpt_path or None
+
+
+def load_model_weights_from_checkpoint(lightning_module: AgentLightningModule, ckpt_path: str) -> None:
+    """
+    Load only the LightningModule state_dict from a checkpoint.
+
+    This initializes all trainable weights from ckpt_path while leaving optimizer,
+    scheduler, epoch, and global step in a fresh-training state.
+    """
+    logger.info(f"Loading model weights from checkpoint: {ckpt_path}")
+    checkpoint = torch.load(ckpt_path, map_location="cpu")
+    state_dict = checkpoint["state_dict"] if isinstance(checkpoint, dict) and "state_dict" in checkpoint else checkpoint
+
+    if not isinstance(state_dict, dict):
+        raise ValueError(f"Checkpoint at {ckpt_path} does not contain a valid state_dict.")
+
+    lightning_module.load_state_dict(state_dict, strict=True)
 
 
 def build_datasets(cfg: DictConfig, agent: AbstractAgent) -> Tuple[Dataset, Dataset]:
@@ -105,6 +131,13 @@ def main(cfg: DictConfig) -> None:
         agent=agent,
     )
 
+    resume_ckpt_path = _normalize_ckpt_path(cfg.get("resume_ckpt_path"))
+    load_ckpt_path = _normalize_ckpt_path(cfg.get("load_ckpt_path"))
+    if resume_ckpt_path and load_ckpt_path:
+        raise ValueError("Only one of resume_ckpt_path and load_ckpt_path can be set.")
+    if load_ckpt_path:
+        load_model_weights_from_checkpoint(lightning_module, load_ckpt_path)
+
     if cfg.use_cache_without_dataset:
         logger.info("Using cached data without building SceneLoader")
         assert (
@@ -148,7 +181,8 @@ def main(cfg: DictConfig) -> None:
         save_top_k=1,
         monitor='val/score_epoch',
         filename='best_{epoch}',
-        mode="max"
+        mode="max",
+        save_last=True,
     )
     lr_monitor = LearningRateMonitor(logging_interval='step')
     callbacks = agent.get_training_callbacks() + [checkpoint_cb, lr_monitor]
@@ -157,12 +191,13 @@ def main(cfg: DictConfig) -> None:
     trainer = pl.Trainer(**cfg.trainer.params, logger=wandb_logger, callbacks=callbacks)
 
     logger.info("Starting Training")
+    if resume_ckpt_path:
+        logger.info(f"Resuming training from checkpoint: {resume_ckpt_path}")
     trainer.fit(
         model=lightning_module,
         train_dataloaders=train_dataloader,
         val_dataloaders=val_dataloader,
-        # ckpt_path='/home/linhan/yinlin/projects/navsim_workspace/exp/train_ipad_vjepa_v2_topk/2025.12.03.02.55.01/checkpoints/best_epoch=19.ckpt',
-        # ckpt_path='/home/linhan/yinlin/projects/navsim_workspace/exp/train_ipad_vjepa_v2_baseline_2/2025.12.02.21.33.08/checkpoints/best_epoch=13.ckpt'
+        ckpt_path=resume_ckpt_path,
     )
 
 
