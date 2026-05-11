@@ -24,77 +24,29 @@ API requirements for Predictor module:
         output feature dimension.
 """
 
+from typing import Union, Tuple
 import logging
 
 import torch
 
-import src.models.vision_transformer as vit
+import vjepa2.src.models.vision_transformer as vit
 
 logging.basicConfig()
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
-def _resolve_pretrained_dict(checkpoint, checkpoint_key):
-    if not isinstance(checkpoint, dict):
-        raise TypeError(f"Expected checkpoint to be a dict, got {type(checkpoint)!r}")
-
-    candidate_keys = [checkpoint_key]
-    if checkpoint_key == "target_encoder":
-        candidate_keys.extend(["ema_encoder", "encoder"])
-    elif checkpoint_key == "ema_encoder":
-        candidate_keys.extend(["target_encoder", "encoder"])
-    else:
-        candidate_keys.extend(["ema_encoder", "target_encoder", "encoder"])
-    candidate_keys.extend(["state_dict", "model"])
-
-    seen = set()
-    for key in candidate_keys:
-        if key in seen:
-            continue
-        seen.add(key)
-        if key not in checkpoint:
-            continue
-        pretrained_dict = checkpoint[key]
-        if isinstance(pretrained_dict, dict):
-            if key != checkpoint_key:
-                logger.info(
-                    f'checkpoint key "{checkpoint_key}" not found; falling back to "{key}"'
-                )
-            return pretrained_dict
-
-    if checkpoint and all(torch.is_tensor(value) for value in checkpoint.values()):
-        logger.info("Checkpoint appears to be a flat state dict; loading it directly")
-        return checkpoint
-
-    raise KeyError(
-        f'Checkpoint key "{checkpoint_key}" not found. Available top-level keys: {list(checkpoint.keys())}'
-    )
-
-
-def _strip_state_dict_prefixes(pretrained_dict):
-    prefixes = ("module.", "backbone.", "encoder.", "target_encoder.", "ema_encoder.")
-    cleaned = {}
-    for key, value in pretrained_dict.items():
-        for prefix in prefixes:
-            if key.startswith(prefix):
-                key = key[len(prefix):]
-                break
-        cleaned[key] = value
-    return cleaned
-
-
 def init_module(
-    resolution: int,
+    resolution: Union[int, Tuple[int, int]],
     checkpoint: str,
     # --
     model_kwargs: dict,
     wrapper_kwargs: dict,
+    register_prehook: bool,
     **kwargs,
 ):
     logger.info(f"Loading pretrained model from {checkpoint=}")
     checkpoint = torch.load(checkpoint, map_location="cpu")
-    register_prehook = kwargs.pop("register_prehook", True)
 
     img_as_video_nframes = wrapper_kwargs.get("img_as_video_nframes")
     # --
@@ -109,20 +61,17 @@ def init_module(
     )
 
     def forward_prehook(module, input):
-        input_tensor = input[0]
-        if input_tensor.dim() == 4:
-            input_tensor = input_tensor.unsqueeze(2).repeat(1, 1, img_as_video_nframes, 1, 1)
-        elif input_tensor.dim() != 5:
-            raise ValueError(
-                f"Expected 4D image or 5D video input, got shape {tuple(input_tensor.shape)}"
-            )
-        return (input_tensor,)
-
+        input = input[0]  # [B, C, H, W]
+        input = input.unsqueeze(2).repeat(1, 1, img_as_video_nframes, 1, 1)
+        return input
+    
     if register_prehook:
         model.register_forward_pre_hook(forward_prehook)
 
-    pretrained_dict = _resolve_pretrained_dict(checkpoint, enc_ckp_key)
-    pretrained_dict = _strip_state_dict_prefixes(pretrained_dict)
+    pretrained_dict = checkpoint[enc_ckp_key]
+    # --
+    pretrained_dict = {k.replace("module.", ""): v for k, v in pretrained_dict.items()}
+    pretrained_dict = {k.replace("backbone.", ""): v for k, v in pretrained_dict.items()}
     for k, v in model.state_dict().items():
         if k not in pretrained_dict:
             logger.info(f'key "{k}" could not be found in loaded state dict')

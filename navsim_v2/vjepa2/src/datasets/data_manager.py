@@ -20,6 +20,7 @@ def init_data(
     world_size=1,
     rank=0,
     root_path=None,
+    image_folder=None,
     training=True,
     drop_last=True,
     subset_file=None,
@@ -39,7 +40,7 @@ def init_data(
     log_dir=None,
 ):
     if data.lower() == "imagenet":
-        from src.datasets.imagenet1k import make_imagenet1k
+        from vjepa2.src.datasets.imagenet1k import make_imagenet1k
 
         dataset, data_loader, dist_sampler = make_imagenet1k(
             transform=transform,
@@ -51,13 +52,14 @@ def init_data(
             world_size=world_size,
             rank=rank,
             root_path=root_path,
+            image_folder=image_folder,
             persistent_workers=persistent_workers,
             drop_last=drop_last,
             subset_file=subset_file,
         )
 
     elif data.lower() == "videodataset":
-        from src.datasets.video_dataset import make_videodataset
+        from vjepa2.src.datasets.video_dataset import make_videodataset
 
         dataset, data_loader, dist_sampler = make_videodataset(
             data_paths=root_path,

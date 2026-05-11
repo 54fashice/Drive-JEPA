@@ -5,7 +5,7 @@ import torch.nn as nn
 from mmdet.models.necks.fpn import FPN
 from einops import rearrange
 import yaml
-from vjepa2.evals.image_classification_frozen.modelcustom.vit_encoder import init_module
+from vjepa21.evals.image_classification_frozen.modelcustom.vit_encoder import init_module
 
 from .grid_mask import GridMask
 import timm
@@ -33,7 +33,7 @@ class ImgEncoder(nn.Module):
         # pretrain_pt_path = f"{os.getenv('NAVSIM_EXP_ROOT')}/Drive-JEPA-cache/vitl_merge_3dataset_e50.pt"
         # fname = "./vjepa2/configs/eval/vitl/in1k.yaml"
         pretrain_pt_path =  f"{os.getenv('NAVSIM_EXP_ROOT')}/Drive-JEPA-cache/vjepa2_1_vitl_dist_vitG_384.pt"
-        fname = "./vjepa2/configs/eval_2_1/vitl-384/in1k.yaml"
+        fname = "./vjepa21/configs/eval_2_1/vitl-384/in1k.yaml"
         with open(fname, "r") as y_file:
             params = yaml.load(y_file, Loader=yaml.FullLoader)
 
