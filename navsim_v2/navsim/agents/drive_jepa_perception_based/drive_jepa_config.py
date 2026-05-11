@@ -58,6 +58,14 @@ class DriveJEPAConfig:
     agent_box_weight: float = 0.1
     bev_semantic_weight: float = 1.0
 
+    # Predictor auxiliary loss
+    use_predictor: bool = False
+    pred_aux_weight: float = 1.0
+    pred_mask_ratio: float = 0.5  # fraction of patches masked for predictor target
+
+    # Predictor feature injection into planning
+    use_predictor_features: bool = False  # inject predictor's predicted future tokens into BEV cross-attention
+
     #others
     trajectory_sampling: TrajectorySampling = TrajectorySampling(time_horizon=4, interval_length=0.5)
 

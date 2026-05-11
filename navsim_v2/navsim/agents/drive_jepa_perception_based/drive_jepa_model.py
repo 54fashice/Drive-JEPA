@@ -3,7 +3,9 @@ from typing import Dict
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torchvision import transforms
+from vjepa2.src.masks.utils import apply_masks
 
 from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
 from navsim.planning.simulation.planner.pdm_planner.simulation_v2.pdm_simulator import PDMSimulator
@@ -19,6 +21,40 @@ from .score_module.scorer import Scorer
 from .traj_refiner import Traj_refiner
 
 proposal_sampling = TrajectorySampling(num_poses=40, interval_length=0.1)
+
+
+def _generate_random_masks(batch_size, num_patches, mask_ratio, device):
+    """Generate random context/target mask indices for the predictor.
+
+    Returns:
+        masks_ctx: list of one tensor [B, N_ctx] – indices of context patches
+        masks_tgt: list of one tensor [B, N_tgt] – indices of target patches
+    """
+    num_keep = max(1, int(num_patches * (1 - mask_ratio)))
+    noise = torch.rand(batch_size, num_patches, device=device)
+    ids_shuffle = torch.argsort(noise, dim=1)
+    ctx_ids = ids_shuffle[:, :num_keep].sort(dim=1).values
+    tgt_ids = ids_shuffle[:, num_keep:].sort(dim=1).values
+    return [ctx_ids], [tgt_ids]
+
+
+class FutureCrossAttention(nn.Module):
+    """Cross-attention: BEV queries attend to predictor's predicted future tokens."""
+
+    def __init__(self, d_model: int, num_heads: int = 8, dropout: float = 0.0):
+        super().__init__()
+        self.cross_attn = nn.MultiheadAttention(d_model, num_heads, dropout=dropout, batch_first=True)
+        self.norm = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, bev_feature, future_feature):
+        """
+        bev_feature: [B, N_bev, D]
+        future_feature: [B, N_future, D]
+        """
+        attn_out, _ = self.cross_attn(query=bev_feature, key=future_feature, value=future_feature)
+        return self.norm(bev_feature + self.dropout(attn_out))
+
 
 class DriveJEPAModel(nn.Module):
     def __init__(self, config: DriveJEPAConfig):
@@ -36,6 +72,12 @@ class DriveJEPAModel(nn.Module):
 
         self.scorer = Scorer(config)
         self._simulator = PDMSimulator(proposal_sampling)
+
+        # Future feature fusion via cross-attention
+        if getattr(config, "use_predictor_features", False):
+            self.future_cross_attn = FutureCrossAttention(
+                d_model=config.tf_d_model, num_heads=config.tf_num_head, dropout=config.tf_dropout
+            )
 
         self.transform = self.make_transform()
 
@@ -58,6 +100,12 @@ class DriveJEPAModel(nn.Module):
 
         batch_size = ego_status.shape[0]
         image_feature = self._backbone(camera_feature, img_metas=features)  # b,64,64,64
+
+        # --- Auxiliary predictor forward (training only) ---
+        pred_aux_loss = None
+        if self.training and self._config.use_predictor and hasattr(self._backbone, 'predictor'):
+            pred_aux_loss = self._predictor_forward(camera_feature)
+
         ego_feature = self.hist_encoding(ego_status)[:, None]
         bev_feature = ego_feature + self.init_feature.weight[None]
 
@@ -65,6 +113,12 @@ class DriveJEPAModel(nn.Module):
         for _, refine in enumerate(self._trajectory_head):
             bev_feature, proposals = refine(bev_feature, image_feature)
             proposal_list.append(proposals)
+
+        # --- Fuse predictor future features into BEV via cross-attention ---
+        if self._config.use_predictor_features and hasattr(self, 'future_cross_attn'):
+            future_feat = getattr(self._backbone, '_future_features', None)
+            if future_feat is not None:
+                bev_feature = self.future_cross_attn(bev_feature, future_feat)
 
         proposals = proposal_list[-1]
 
@@ -92,8 +146,47 @@ class DriveJEPAModel(nn.Module):
 
         output["trajectory"] = trajectory
         output["pdm_score"] = pdm_score
+        output["pred_aux_loss"] = pred_aux_loss
 
         return output
+
+    @torch.no_grad()
+    def _target_encoder_forward(self, video_tensor):
+        """Run frozen target encoder and return all patch tokens [B, N, D]."""
+        return self._backbone.target_encoder(video_tensor)  # [B, num_patches, 1024]
+
+    def _predictor_forward(self, camera_feature):
+        """Compute auxiliary latent prediction loss.
+
+        Uses cached encoder tokens (from the main forward) and frozen target_encoder
+        to compute a latent prediction loss via the predictor.
+        """
+        # Reuse the raw 1024-dim encoder tokens from the main forward pass
+        encoder_tokens = self._backbone._last_raw_tokens  # [B, num_patches, 1024]
+        video = self._backbone._last_video_input           # [B, C, N, H, W]
+        B = encoder_tokens.shape[0]
+
+        # 1. Target tokens from frozen target encoder (no grad)
+        with torch.no_grad():
+            target_tokens = self._target_encoder_forward(video)  # [B, num_patches, 1024]
+
+        num_patches = encoder_tokens.shape[1]
+        mask_ratio = self._config.pred_mask_ratio
+
+        # 2. Generate random masks
+        masks_ctx, masks_tgt = _generate_random_masks(B, num_patches, mask_ratio, encoder_tokens.device)
+
+        # 3. Predictor forward: predict target tokens from context tokens
+        ctx_tokens = apply_masks(encoder_tokens, masks_ctx)  # [B, N_ctx, 1024]
+        pred_tokens = self._backbone.predictor(ctx_tokens, masks_ctx, masks_tgt)  # [B, N_tgt, 1024]
+
+        # 4. Extract target tokens at masked positions
+        with torch.no_grad():
+            actual_tgt = apply_masks(target_tokens, masks_tgt)  # [B, N_tgt, 1024]
+
+        # Smooth L1 loss (huber loss)
+        loss = F.smooth_l1_loss(pred_tokens, actual_tgt)
+        return loss
     
     def calibrate_score(self, features, proposals, pdm_score):
         past_ego_simulated_states = features['past_ego_simulated_states']

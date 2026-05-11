@@ -45,9 +45,32 @@ class DriveJEPAAgent(AbstractAgent):
             metric_cache = MetricCacheLoader(Path(os.getenv("NAVSIM_EXP_ROOT") + "/Drive-JEPA-cache/train_metric_cache_v2_pruned"))
             self.train_metric_cache_paths = metric_cache.metric_cache_paths
             self.test_metric_cache_paths = metric_cache.metric_cache_paths
+
+            self._log_param_counts()
         
         poses = np.load("./data/8192.npy")
         self.anchors = poses[:, 4::5]
+
+    def _log_param_counts(self):
+        """Log trainable vs frozen parameter counts."""
+        trainable = 0
+        frozen = 0
+        for p in self._pad_model.parameters():
+            if p.requires_grad:
+                trainable += p.numel()
+            else:
+                frozen += p.numel()
+        print(f"[DriveJEPA] Trainable params: {trainable:,} | Frozen params: {frozen:,} | Total: {trainable + frozen:,}")
+        if self._config.use_predictor and hasattr(self._pad_model._backbone, 'predictor'):
+            pred_p = sum(p.numel() for p in self._pad_model._backbone.predictor.parameters())
+            te_p = sum(p.numel() for p in self._pad_model._backbone.target_encoder.parameters())
+            print(f"[DriveJEPA]   Predictor: {pred_p:,} params (trainable)")
+            print(f"[DriveJEPA]   Target encoder: {te_p:,} params (frozen)")
+        if self._config.use_predictor_features:
+            fp_p = sum(p.numel() for p in self._pad_model._backbone.future_projector.parameters())
+            fca_p = sum(p.numel() for p in self._pad_model.future_cross_attn.parameters())
+            print(f"[DriveJEPA]   Future projector: {fp_p:,} params (trainable)")
+            print(f"[DriveJEPA]   Future cross-attn: {fca_p:,} params (trainable)")
 
     def name(self) -> str:
         """Inherited, see superclass."""
@@ -310,6 +333,11 @@ class DriveJEPAAgent(AbstractAgent):
         else:
             bev_semantic_loss = 0
 
+        # Auxiliary latent prediction loss from predictor
+        pred_aux_loss = pred.get("pred_aux_loss", None)
+        if pred_aux_loss is None:
+            pred_aux_loss = 0
+
         loss = (
             config.trajectory_weight * trajectory_loss
             + config.sub_score_weight * sub_score_loss
@@ -320,6 +348,7 @@ class DriveJEPAAgent(AbstractAgent):
             + config.agent_class_weight * agent_class_loss
             + config.agent_box_weight * agent_box_loss
             + config.bev_semantic_weight * bev_semantic_loss
+            + config.pred_aux_weight * pred_aux_loss
         )
 
         pdm_score = pred["pdm_score"].detach()
@@ -335,6 +364,7 @@ class DriveJEPAAgent(AbstractAgent):
             "pred_ce_loss": pred_ce_loss,
             "pred_l1_loss": pred_l1_loss,
             "pred_area_loss": pred_area_loss,
+            "pred_aux_loss": pred_aux_loss,
             "inter_loss0": inter_loss0,
             "inter_loss": inter_loss,
             "min_loss0": min_loss0,
@@ -354,14 +384,28 @@ class DriveJEPAAgent(AbstractAgent):
         return self.pad_loss(targets, pred, self._config)
 
     def get_optimizers(self):
-        # Smaller lr for vjepa encoder
-        return torch.optim.Adam(
-            [
-                {"params": self._pad_model._backbone.parameters(), "lr": 0.1 * self._lr},
-                {"params": [p for n, p in self._pad_model.named_parameters() if "backbone" not in n], "lr": self._lr},
-            ],
-            lr=self._lr,
-        )
+        # Smaller lr for vjepa encoder backbone
+        backbone_params = []
+        predictor_params = []
+        other_params = []
+        for n, p in self._pad_model.named_parameters():
+            if not p.requires_grad:
+                continue  # skip frozen target_encoder
+            if "_backbone.img_backbone" in n:
+                backbone_params.append(p)
+            elif "_backbone.predictor" in n:
+                predictor_params.append(p)
+            else:
+                other_params.append(p)
+        
+        param_groups = [
+            {"params": backbone_params, "lr": 0.1 * self._lr},
+            {"params": other_params, "lr": self._lr},
+        ]
+        if predictor_params:
+            param_groups.append({"params": predictor_params, "lr": 0.1 * self._lr})
+        
+        return torch.optim.Adam(param_groups, lr=self._lr)
 
     def get_training_callbacks(self):
         return []

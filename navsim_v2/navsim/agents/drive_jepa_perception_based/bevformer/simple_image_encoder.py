@@ -1,12 +1,88 @@
 import os
+import logging
 import torch
 import torch.nn as nn
 from einops import rearrange
 import yaml
-from vjepa21.evals.image_classification_frozen.modelcustom.vit_encoder import init_module
+from vjepa2.evals.image_classification_frozen.modelcustom.vit_encoder import init_module
+
+import vjepa2.src.models.vision_transformer as vit
+import vjepa2.src.models.predictor as vit_pred
+
+from vjepa2.src.masks.utils import apply_masks
 
 from .grid_mask import GridMask
 from ..drive_jepa_config import DriveJEPAConfig
+
+logger = logging.getLogger(__name__)
+
+
+def _generate_predictor_masks(batch_size, num_patches, mask_ratio, device, deterministic=False):
+    """Generate context/target mask indices for the predictor."""
+    num_keep = max(1, int(num_patches * (1 - mask_ratio)))
+    if deterministic:
+        # Even indices = context, odd = target (for inference reproducibility)
+        ctx_ids = torch.arange(0, num_patches, 2, device=device)[:num_keep]
+        tgt_ids = torch.arange(1, num_patches, 2, device=device)
+        # Pad or trim to exact sizes
+        if len(ctx_ids) < num_keep:
+            extra = torch.arange(1, num_patches, 2, device=device)[:num_keep - len(ctx_ids)]
+            ctx_ids = torch.cat([ctx_ids, extra])
+            tgt_ids = torch.tensor([i for i in range(num_patches) if i not in ctx_ids.tolist()], device=device)
+        ctx_ids = ctx_ids.unsqueeze(0).expand(batch_size, -1)
+        tgt_ids = tgt_ids.unsqueeze(0).expand(batch_size, -1)
+    else:
+        noise = torch.rand(batch_size, num_patches, device=device)
+        ids_shuffle = torch.argsort(noise, dim=1)
+        ctx_ids = ids_shuffle[:, :num_keep].sort(dim=1).values
+        tgt_ids = ids_shuffle[:, num_keep:].sort(dim=1).values
+    return [ctx_ids], [tgt_ids]
+
+
+def _load_predictor(checkpoint_dict, resolution, num_frames):
+    """Load VisionTransformerPredictor from checkpoint and return it (frozen target_encoder is loaded separately)."""
+    predictor = vit_pred.vit_predictor(
+        img_size=resolution,
+        patch_size=16,
+        num_frames=num_frames,
+        tubelet_size=2,
+        embed_dim=1024,
+        predictor_embed_dim=384,
+        depth=12,
+        num_heads=12,
+        use_mask_tokens=True,
+        num_mask_tokens=10,
+        zero_init_mask_tokens=True,
+        use_rope=True,
+        uniform_power=True,
+    )
+    pred_sd = checkpoint_dict["predictor"]
+    pred_sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in pred_sd.items()}
+    msg = predictor.load_state_dict(pred_sd, strict=False)
+    logger.info("Loaded predictor weights: %s", msg)
+    return predictor
+
+
+def _load_target_encoder(checkpoint_dict, resolution, num_frames):
+    """Load a frozen copy of the ViT-L encoder using target_encoder weights."""
+    model = vit.__dict__["vit_large"](
+        input_size=resolution,
+        num_frames=num_frames,
+        patch_size=16,
+        tubelet_size=2,
+        uniform_power=True,
+        use_rope=True,
+        use_activation_checkpointing=True,
+    )
+    te_sd = checkpoint_dict["target_encoder"]
+    te_sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in te_sd.items()}
+    msg = model.load_state_dict(te_sd, strict=False)
+    logger.info("Loaded target_encoder weights: %s", msg)
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad = False
+    return model
+
 
 class ImgEncoder(nn.Module):
     def __init__(self, config: DriveJEPAConfig, num_feature_levels=2):
@@ -22,10 +98,8 @@ class ImgEncoder(nn.Module):
         self.use_grid_mask = True 
         
         image_architecture = "vit_large"
-        # pretrain_pt_path = f"{os.getenv('NAVSIM_EXP_ROOT')}/Drive-JEPA-cache/vitl_merge_3dataset_e50.pt"
-        # fname = "./vjepa2/configs/eval/vitl/in1k.yaml"
-        pretrain_pt_path =  f"{os.getenv('NAVSIM_EXP_ROOT')}/Drive-JEPA-cache/vjepa2_1_vitl_dist_vitG_384.pt"
-        fname = "./vjepa21/configs/eval_2_1/vitl-384/in1k.yaml"
+        pretrain_pt_path = f"{os.getenv('NAVSIM_EXP_ROOT')}/Drive-JEPA-cache/vitl_merge_3dataset_e50.pt"
+        fname = "./vjepa2/configs/eval/vitl/in1k.yaml"
         with open(fname, "r") as y_file:
             params = yaml.load(y_file, Loader=yaml.FullLoader)
 
@@ -39,6 +113,26 @@ class ImgEncoder(nn.Module):
 
         self.projector = nn.Linear(1024, self.embed_dims)
 
+        # --- Predictor & frozen target encoder for auxiliary latent prediction ---
+        self.use_predictor = getattr(config, "use_predictor", False)
+        self.use_predictor_features = getattr(config, "use_predictor_features", False)
+        if self.use_predictor:
+            ckpt = torch.load(pretrain_pt_path, map_location="cpu")
+            num_frames = 2
+            self.predictor = _load_predictor(ckpt, resolution, num_frames)
+            self.target_encoder = _load_target_encoder(ckpt, resolution, num_frames)
+            del ckpt
+            logger.info(
+                "Predictor params: %d (trainable) | Target encoder params: %d (frozen)",
+                sum(p.numel() for p in self.predictor.parameters()),
+                sum(p.numel() for p in self.target_encoder.parameters()),
+            )
+
+        # Projector for predictor future features → planning dimension
+        if self.use_predictor_features:
+            self.future_projector = nn.Linear(1024, self.embed_dims)
+            self._pred_mask_ratio = getattr(config, "pred_mask_ratio", 0.5)
+
     def forward(self,img,len_queue=None,**kwargs):
 
         B, N, C, H, W = img.size()
@@ -46,8 +140,31 @@ class ImgEncoder(nn.Module):
         if self.use_grid_mask:
             img = self.grid_mask(img)
         img = rearrange(img, '(B N) C H W -> B C N H W', B=B)
-        img_feat = self.img_backbone(img)#7,12
-        img_feat = self.projector(img_feat)
+        raw_tokens = self.img_backbone(img)  # [B, num_patches, 1024]
+
+        # Store raw tokens for predictor (before projection)
+        self._last_raw_tokens = raw_tokens
+        self._last_video_input = img
+
+        # Generate future features from predictor for planning injection
+        self._future_features = None
+        if self.use_predictor_features and hasattr(self, 'predictor'):
+            B_tok = raw_tokens.shape[0]
+            num_patches = raw_tokens.shape[1]
+            deterministic = not self.training
+            masks_ctx, masks_tgt = _generate_predictor_masks(
+                B_tok, num_patches, self._pred_mask_ratio, raw_tokens.device, deterministic=deterministic
+            )
+            ctx_tokens = apply_masks(raw_tokens, masks_ctx)
+            # During training: predictor is trainable; during eval: no grad needed
+            if self.training:
+                pred_tokens = self.predictor(ctx_tokens, masks_ctx, masks_tgt)  # [B, N_tgt, 1024]
+            else:
+                with torch.no_grad():
+                    pred_tokens = self.predictor(ctx_tokens, masks_ctx, masks_tgt)
+            self._future_features = self.future_projector(pred_tokens)  # [B, N_tgt, 256]
+
+        img_feat = self.projector(raw_tokens)
         img_feat = rearrange(img_feat, 'B (H W) C -> B C H W', H=16, W=32)
 
         BN, C, H, W = img_feat.size()
