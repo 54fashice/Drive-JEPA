@@ -122,8 +122,13 @@ class DriveJEPAModel(nn.Module):
 
         proposals = proposal_list[-1]
 
+        # Get future features for scorer
+        future_feat_for_scorer = None
+        if self._config.use_scorer_future:
+            future_feat_for_scorer = getattr(self._backbone, '_future_features', None)
+
         pred_logit, pred_agents_states, pred_area_logit, bev_semantic_map, agent_states, agent_labels = self.scorer(
-            proposals, bev_feature
+            proposals, bev_feature, future_features=future_feat_for_scorer
         )
 
         output = {}

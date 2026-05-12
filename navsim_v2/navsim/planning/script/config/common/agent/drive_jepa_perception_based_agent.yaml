@@ -17,6 +17,7 @@ config:
   pred_aux_weight: 1.0
   pred_mask_ratio: 0.5
   use_predictor_features: True
+  use_scorer_future: True
 
 checkpoint_path: ''
 lr: 1e-4

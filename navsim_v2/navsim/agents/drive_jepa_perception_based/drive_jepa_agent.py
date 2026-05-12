@@ -71,6 +71,9 @@ class DriveJEPAAgent(AbstractAgent):
             fca_p = sum(p.numel() for p in self._pad_model.future_cross_attn.parameters())
             print(f"[DriveJEPA]   Future projector: {fp_p:,} params (trainable)")
             print(f"[DriveJEPA]   Future cross-attn: {fca_p:,} params (trainable)")
+        if self._config.use_scorer_future and hasattr(self._pad_model.scorer, 'future_scorer_attn'):
+            fsa_p = sum(p.numel() for p in self._pad_model.scorer.future_scorer_attn.parameters())
+            print(f"[DriveJEPA]   Future scorer attn: {fsa_p:,} params (trainable)")
 
     def name(self) -> str:
         """Inherited, see superclass."""

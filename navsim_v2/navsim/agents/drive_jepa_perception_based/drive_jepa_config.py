@@ -65,6 +65,7 @@ class DriveJEPAConfig:
 
     # Predictor feature injection into planning
     use_predictor_features: bool = False  # inject predictor's predicted future tokens into BEV cross-attention
+    use_scorer_future: bool = False  # scorer attends to future tokens before scoring proposals
 
     #others
     trajectory_sampling: TrajectorySampling = TrajectorySampling(time_horizon=4, interval_length=0.5)
