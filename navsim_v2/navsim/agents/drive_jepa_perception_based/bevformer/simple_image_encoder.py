@@ -128,9 +128,10 @@ class ImgEncoder(nn.Module):
                 sum(p.numel() for p in self.target_encoder.parameters()),
             )
 
-        # Projector for predictor future features → planning dimension
+        # Projector for predictor future features → planning dimension + fusion
         if self.use_predictor_features:
             self.future_projector = nn.Linear(1024, self.embed_dims)
+            self.fusion_proj = nn.Conv2d(self.embed_dims * 2, self.embed_dims, 1)
             self._pred_mask_ratio = getattr(config, "pred_mask_ratio", 0.5)
 
     def forward(self,img,len_queue=None,**kwargs):
@@ -146,8 +147,11 @@ class ImgEncoder(nn.Module):
         self._last_raw_tokens = raw_tokens
         self._last_video_input = img
 
-        # Generate future features from predictor for planning injection
-        self._future_features = None
+        # Project current encoder features
+        img_feat = self.projector(raw_tokens)  # [B, 512, 256]
+        img_feat = rearrange(img_feat, 'B (H W) C -> B C H W', H=16, W=32)  # [B, 256, 16, 32]
+
+        # Fuse predictor future features with current image features before BEVFormer
         if self.use_predictor_features and hasattr(self, 'predictor'):
             B_tok = raw_tokens.shape[0]
             num_patches = raw_tokens.shape[1]
@@ -156,16 +160,23 @@ class ImgEncoder(nn.Module):
                 B_tok, num_patches, self._pred_mask_ratio, raw_tokens.device, deterministic=deterministic
             )
             ctx_tokens = apply_masks(raw_tokens, masks_ctx)
-            # During training: predictor is trainable; during eval: no grad needed
             if self.training:
                 pred_tokens = self.predictor(ctx_tokens, masks_ctx, masks_tgt)  # [B, N_tgt, 1024]
             else:
                 with torch.no_grad():
                     pred_tokens = self.predictor(ctx_tokens, masks_ctx, masks_tgt)
-            self._future_features = self.future_projector(pred_tokens)  # [B, N_tgt, 256]
 
-        img_feat = self.projector(raw_tokens)
-        img_feat = rearrange(img_feat, 'B (H W) C -> B C H W', H=16, W=32)
+            # Reconstruct full future feature map: context patches from encoder + predicted target patches
+            future_full = raw_tokens.detach().clone()  # [B, 512, 1024]
+            batch_idx = torch.arange(B_tok, device=raw_tokens.device).unsqueeze(1).expand(-1, pred_tokens.shape[1])
+            future_full[batch_idx, masks_tgt[0]] = pred_tokens.to(future_full.dtype)
+
+            # Project and reshape future features to match image feature spatial layout
+            future_feat = self.future_projector(future_full)  # [B, 512, 256]
+            future_feat = rearrange(future_feat, 'B (H W) C -> B C H W', H=16, W=32)  # [B, 256, 16, 32]
+
+            # Concat along channel dim and fuse back to embed_dims
+            img_feat = self.fusion_proj(torch.cat([img_feat, future_feat], dim=1))  # [B, 256, 16, 32]
 
         BN, C, H, W = img_feat.size()
         feat = img_feat.view(B, int(BN / B), C, H, W)

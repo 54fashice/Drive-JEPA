@@ -68,9 +68,9 @@ class DriveJEPAAgent(AbstractAgent):
             print(f"[DriveJEPA]   Target encoder: {te_p:,} params (frozen)")
         if self._config.use_predictor_features:
             fp_p = sum(p.numel() for p in self._pad_model._backbone.future_projector.parameters())
-            fca_p = sum(p.numel() for p in self._pad_model.future_cross_attn.parameters())
+            fuse_p = sum(p.numel() for p in self._pad_model._backbone.fusion_proj.parameters())
             print(f"[DriveJEPA]   Future projector: {fp_p:,} params (trainable)")
-            print(f"[DriveJEPA]   Future cross-attn: {fca_p:,} params (trainable)")
+            print(f"[DriveJEPA]   Fusion conv: {fuse_p:,} params (trainable)")
 
     def name(self) -> str:
         """Inherited, see superclass."""

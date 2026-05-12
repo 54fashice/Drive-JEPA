@@ -38,24 +38,6 @@ def _generate_random_masks(batch_size, num_patches, mask_ratio, device):
     return [ctx_ids], [tgt_ids]
 
 
-class FutureCrossAttention(nn.Module):
-    """Cross-attention: BEV queries attend to predictor's predicted future tokens."""
-
-    def __init__(self, d_model: int, num_heads: int = 8, dropout: float = 0.0):
-        super().__init__()
-        self.cross_attn = nn.MultiheadAttention(d_model, num_heads, dropout=dropout, batch_first=True)
-        self.norm = nn.LayerNorm(d_model)
-        self.dropout = nn.Dropout(dropout)
-
-    def forward(self, bev_feature, future_feature):
-        """
-        bev_feature: [B, N_bev, D]
-        future_feature: [B, N_future, D]
-        """
-        attn_out, _ = self.cross_attn(query=bev_feature, key=future_feature, value=future_feature)
-        return self.norm(bev_feature + self.dropout(attn_out))
-
-
 class DriveJEPAModel(nn.Module):
     def __init__(self, config: DriveJEPAConfig):
         super().__init__()
@@ -72,12 +54,6 @@ class DriveJEPAModel(nn.Module):
 
         self.scorer = Scorer(config)
         self._simulator = PDMSimulator(proposal_sampling)
-
-        # Future feature fusion via cross-attention
-        if getattr(config, "use_predictor_features", False):
-            self.future_cross_attn = FutureCrossAttention(
-                d_model=config.tf_d_model, num_heads=config.tf_num_head, dropout=config.tf_dropout
-            )
 
         self.transform = self.make_transform()
 
@@ -113,12 +89,6 @@ class DriveJEPAModel(nn.Module):
         for _, refine in enumerate(self._trajectory_head):
             bev_feature, proposals = refine(bev_feature, image_feature)
             proposal_list.append(proposals)
-
-        # --- Fuse predictor future features into BEV via cross-attention ---
-        if self._config.use_predictor_features and hasattr(self, 'future_cross_attn'):
-            future_feat = getattr(self._backbone, '_future_features', None)
-            if future_feat is not None:
-                bev_feature = self.future_cross_attn(bev_feature, future_feat)
 
         proposals = proposal_list[-1]
 
