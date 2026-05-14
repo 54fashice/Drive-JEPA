@@ -1,0 +1,30 @@
+_target_: navsim.agents.drive_jepa_perception_based.drive_jepa_agent.DriveJEPAAgent
+_convert_: 'all'
+
+config:
+  _target_: navsim.agents.drive_jepa_perception_based.drive_jepa_config.DriveJEPAConfig
+  _convert_: 'all'
+
+  trajectory_sampling:
+    _target_: nuplan.planning.simulation.trajectory.trajectory_sampling.TrajectorySampling
+    _convert_: 'all'
+    time_horizon: 4
+    interval_length: 0.5
+
+  latent: False
+
+  # Anchor-guided trajectory diffusion head experiment.
+  # Keeps the original V-JEPA image encoder, Bev_refiner and PDM scorer,
+  # but replaces MLP proposal generation with anchor denoising.
+  use_diffusion_head: True
+  diffusion_anchor_path: ${oc.env:NAVSIM_DEVKIT_ROOT}/data/8192.npy
+  anchor_path: ${oc.env:NAVSIM_DEVKIT_ROOT}/data/8192.npy
+  diffusion_anchor_num: 32
+  diffusion_num_layers: 2
+  diffusion_train_t_max: 50
+  diffusion_infer_steps: 2
+  diffusion_trunc_t: 8
+  diffusion_loss_weight: 1.0
+
+checkpoint_path: ''
+lr: 1e-4

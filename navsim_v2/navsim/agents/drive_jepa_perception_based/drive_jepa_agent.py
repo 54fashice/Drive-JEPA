@@ -9,6 +9,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from navsim.agents.abstract_agent import AbstractAgent
+from navsim.agents.drive_jepa_perception_based.diffusion_modules.trajectory_diffusion_head import (
+    _resolve_anchor_path,
+    _resample_anchor_horizon,
+)
 from navsim.agents.drive_jepa_perception_based.drive_jepa_config import DriveJEPAConfig
 from navsim.agents.drive_jepa_perception_based.drive_jepa_features import DriveJEPAFeatureBuilder, DriveJEPATargetBuilder
 from navsim.agents.drive_jepa_perception_based.drive_jepa_model import DriveJEPAModel
@@ -46,8 +50,9 @@ class DriveJEPAAgent(AbstractAgent):
             self.train_metric_cache_paths = metric_cache.metric_cache_paths
             self.test_metric_cache_paths = metric_cache.metric_cache_paths
         
-        poses = np.load("./data/8192.npy")
-        self.anchors = poses[:, 4::5]
+        anchor_path = _resolve_anchor_path(getattr(self._config, "anchor_path", ""))
+        poses = np.load(anchor_path)
+        self.anchors = _resample_anchor_horizon(poses, self._config.num_poses)
 
     def name(self) -> str:
         """Inherited, see superclass."""
@@ -272,17 +277,27 @@ class DriveJEPAAgent(AbstractAgent):
         proposals = pred["proposals"]
         proposal_list = pred["proposal_list"]
         target_trajectory = targets["trajectory"]
+        zero = proposals.sum() * 0.0
 
         final_scores, best_scores, target_scores, gt_states, gt_valid, gt_ego_areas, scores_index = self.compute_score(
             targets, proposals.detach(), test=False
         )
-        
-        proposals = proposals.detach()
-        
-        trajectory_loss, min_loss, inter_loss, min_loss_list, inter_loss_list = self.trajectory_loss_anchors(proposal_list, target_trajectory, config, scores_index)
 
-        min_loss0 = min_loss_list[0]
-        inter_loss0 = inter_loss_list[0]
+        diffusion_loss_dict = {}
+        if getattr(config, "use_diffusion_head", False):
+            diffusion_loss_dict = self._pad_model.diffusion_head.compute_loss(pred, targets)
+            trajectory_loss = diffusion_loss_dict["diffusion_loss"]
+            min_loss = diffusion_loss_dict.get("diffusion_min_loss", zero)
+            inter_loss = zero
+            min_loss0 = min_loss
+            inter_loss0 = inter_loss
+        else:
+            trajectory_loss, min_loss, inter_loss, min_loss_list, inter_loss_list = self.trajectory_loss_anchors(
+                proposal_list, target_trajectory, config, scores_index
+            )
+
+            min_loss0 = min_loss_list[0]
+            inter_loss0 = inter_loss_list[0]
         # min_loss1 = min_loss_list[1]
         # inter_loss1 = inter_loss_list[1]
 
@@ -310,8 +325,9 @@ class DriveJEPAAgent(AbstractAgent):
         else:
             bev_semantic_loss = 0
 
+        trajectory_loss_weight = config.diffusion_loss_weight if getattr(config, "use_diffusion_head", False) else config.trajectory_weight
         loss = (
-            config.trajectory_weight * trajectory_loss
+            trajectory_loss_weight * trajectory_loss
             + config.sub_score_weight * sub_score_loss
             + config.final_score_weight * final_score_loss
             + config.pred_ce_weight * pred_ce_loss
@@ -342,6 +358,7 @@ class DriveJEPAAgent(AbstractAgent):
             "score": score,
             "best_score": best_score,
         }
+        loss_dict.update(diffusion_loss_dict)
 
         return loss_dict
 

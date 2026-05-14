@@ -58,6 +58,26 @@ class DriveJEPAConfig:
     agent_box_weight: float = 0.1
     bev_semantic_weight: float = 1.0
 
+    # Anchor-guided trajectory diffusion head settings
+    use_diffusion_head: bool = False
+    diffusion_anchor_path: str = ""  # defaults to ${NAVSIM_DEVKIT_ROOT}/data/8192.npy when empty
+    diffusion_anchor_num: int = 32
+    diffusion_num_layers: int = 2
+    diffusion_train_timesteps: int = 1000
+    diffusion_train_t_max: int = 50
+    diffusion_infer_steps: int = 2
+    diffusion_trunc_t: int = 8
+    diffusion_max_delta_xy: float = 8.0
+    diffusion_max_delta_heading: float = 1.0
+    diffusion_loss_weight: float = 1.0
+    diffusion_reg_weight: float = 1.0
+    diffusion_cls_weight: float = 1.0
+    diffusion_min_weight: float = 0.5
+    diffusion_smooth_weight: float = 0.05
+
+    # Shared anchor path for non-diffusion pseudo-target losses
+    anchor_path: str = ""
+
     #others
     trajectory_sampling: TrajectorySampling = TrajectorySampling(time_horizon=4, interval_length=0.5)
 

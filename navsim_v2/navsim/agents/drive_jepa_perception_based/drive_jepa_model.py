@@ -14,6 +14,7 @@ from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_comfort_metrics 
     ego_is_two_frame_extended_comfort,
 )
 from .bevformer.simple_image_encoder import ImgEncoder
+from .diffusion_modules.trajectory_diffusion_head import AnchorDiffusionTrajectoryHead
 from .drive_jepa_config import DriveJEPAConfig
 from .score_module.scorer import Scorer
 from .traj_refiner import Traj_refiner
@@ -26,13 +27,18 @@ class DriveJEPAModel(nn.Module):
         self._config = config
         self.poses_num = config.num_poses
         self.state_size = 3
+        self.use_diffusion_head = getattr(config, "use_diffusion_head", False)
 
         self._backbone = ImgEncoder(config)
         self.hist_encoding = nn.Linear(11, config.tf_d_model)
-        self.init_feature = nn.Embedding(self.poses_num * config.proposal_num, config.tf_d_model)
 
-        shared_refiner = Traj_refiner(config)
-        self._trajectory_head = nn.ModuleList([shared_refiner for _ in range(config.ref_num)])
+        if self.use_diffusion_head:
+            self.diffusion_head = AnchorDiffusionTrajectoryHead(config)
+        else:
+            self.init_feature = nn.Embedding(self.poses_num * config.proposal_num, config.tf_d_model)
+
+            shared_refiner = Traj_refiner(config)
+            self._trajectory_head = nn.ModuleList([shared_refiner for _ in range(config.ref_num)])
 
         self.scorer = Scorer(config)
         self._simulator = PDMSimulator(proposal_sampling)
@@ -59,20 +65,29 @@ class DriveJEPAModel(nn.Module):
         batch_size = ego_status.shape[0]
         image_feature = self._backbone(camera_feature, img_metas=features)  # b,64,64,64
         ego_feature = self.hist_encoding(ego_status)[:, None]
-        bev_feature = ego_feature + self.init_feature.weight[None]
+        diffusion_output = {}
 
-        proposal_list = []
-        for _, refine in enumerate(self._trajectory_head):
-            bev_feature, proposals = refine(bev_feature, image_feature)
-            proposal_list.append(proposals)
+        if self.use_diffusion_head:
+            diffusion_output = self.diffusion_head(image_feature, ego_feature)
+            proposals = diffusion_output["proposals"]
+            proposal_list = diffusion_output["proposal_list"]
+            bev_feature = diffusion_output["bev_feature"]
+        else:
+            bev_feature = ego_feature + self.init_feature.weight[None]
 
-        proposals = proposal_list[-1]
+            proposal_list = []
+            for _, refine in enumerate(self._trajectory_head):
+                bev_feature, proposals = refine(bev_feature, image_feature)
+                proposal_list.append(proposals)
+
+            proposals = proposal_list[-1]
 
         pred_logit, pred_agents_states, pred_area_logit, bev_semantic_map, agent_states, agent_labels = self.scorer(
             proposals, bev_feature
         )
 
         output = {}
+        output.update(diffusion_output)
         output["proposals"] = proposals
         output["proposal_list"] = proposal_list
         output["pred_logit"] = pred_logit
