@@ -9,43 +9,24 @@ from vjepa2.evals.image_classification_frozen.modelcustom.vit_encoder import ini
 import vjepa2.src.models.vision_transformer as vit
 import vjepa2.src.models.predictor as vit_pred
 
-from vjepa2.src.masks.utils import apply_masks
-
 from .grid_mask import GridMask
 from ..drive_jepa_config import DriveJEPAConfig
 
 logger = logging.getLogger(__name__)
 
 
-def _generate_predictor_masks(batch_size, num_patches, mask_ratio, device, deterministic=False):
-    """Generate context/target mask indices for the predictor."""
-    num_keep = max(1, int(num_patches * (1 - mask_ratio)))
-    if deterministic:
-        # Even indices = context, odd = target (for inference reproducibility)
-        ctx_ids = torch.arange(0, num_patches, 2, device=device)[:num_keep]
-        tgt_ids = torch.arange(1, num_patches, 2, device=device)
-        # Pad or trim to exact sizes
-        if len(ctx_ids) < num_keep:
-            extra = torch.arange(1, num_patches, 2, device=device)[:num_keep - len(ctx_ids)]
-            ctx_ids = torch.cat([ctx_ids, extra])
-            tgt_ids = torch.tensor([i for i in range(num_patches) if i not in ctx_ids.tolist()], device=device)
-        ctx_ids = ctx_ids.unsqueeze(0).expand(batch_size, -1)
-        tgt_ids = tgt_ids.unsqueeze(0).expand(batch_size, -1)
-    else:
-        noise = torch.rand(batch_size, num_patches, device=device)
-        ids_shuffle = torch.argsort(noise, dim=1)
-        ctx_ids = ids_shuffle[:, :num_keep].sort(dim=1).values
-        tgt_ids = ids_shuffle[:, num_keep:].sort(dim=1).values
-    return [ctx_ids], [tgt_ids]
+def _load_predictor(checkpoint_dict, resolution, num_frames, tubelet_size):
+    """Instantiate VisionTransformerPredictor and load pretrained weights.
 
-
-def _load_predictor(checkpoint_dict, resolution, num_frames):
-    """Load VisionTransformerPredictor from checkpoint and return it (frozen target_encoder is loaded separately)."""
+    `num_frames` is set to 2 * tubelet_size so that grid_depth = num_frames // tubelet_size = 2,
+    giving the predictor two temporal slots: slot 0 = context (t0,t1), slot 1 = target (t1,t2).
+    Use RoPE so positional handling is parameter-free and pretrained weights still load cleanly.
+    """
     predictor = vit_pred.vit_predictor(
         img_size=resolution,
         patch_size=16,
         num_frames=num_frames,
-        tubelet_size=2,
+        tubelet_size=tubelet_size,
         embed_dim=1024,
         predictor_embed_dim=384,
         depth=12,
@@ -63,8 +44,10 @@ def _load_predictor(checkpoint_dict, resolution, num_frames):
     return predictor
 
 
-def _load_target_encoder(checkpoint_dict, resolution, num_frames):
-    """Load a frozen copy of the ViT-L encoder using target_encoder weights."""
+def _build_target_encoder(resolution, num_frames):
+    """Build a target encoder (same arch as the online encoder). Initial weights come from
+    the pretrained `target_encoder` field in the checkpoint; thereafter it is updated by EMA
+    from the online encoder and never receives gradients."""
     model = vit.__dict__["vit_large"](
         input_size=resolution,
         num_frames=num_frames,
@@ -74,14 +57,16 @@ def _load_target_encoder(checkpoint_dict, resolution, num_frames):
         use_rope=True,
         use_activation_checkpointing=True,
     )
-    te_sd = checkpoint_dict["target_encoder"]
-    te_sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in te_sd.items()}
-    msg = model.load_state_dict(te_sd, strict=False)
-    logger.info("Loaded target_encoder weights: %s", msg)
-    model.eval()
     for p in model.parameters():
         p.requires_grad = False
     return model
+
+
+def _load_target_encoder_weights(target_encoder, checkpoint_dict):
+    te_sd = checkpoint_dict["target_encoder"]
+    te_sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in te_sd.items()}
+    msg = target_encoder.load_state_dict(te_sd, strict=False)
+    logger.info("Loaded target_encoder weights: %s", msg)
 
 
 class ImgEncoder(nn.Module):
@@ -92,11 +77,11 @@ class ImgEncoder(nn.Module):
         num_cams = 1
 
         self.num_cams = num_cams
-        self.use_lidar=False
+        self.use_lidar = False
 
-        self.grid_mask = GridMask( True, True, rotate=1, offset=False, ratio=0.5, mode=1, prob=0.7)
-        self.use_grid_mask = True 
-        
+        self.grid_mask = GridMask(True, True, rotate=1, offset=False, ratio=0.5, mode=1, prob=0.7)
+        self.use_grid_mask = True
+
         image_architecture = "vit_large"
         pretrain_pt_path = f"{os.getenv('NAVSIM_EXP_ROOT')}/Drive-JEPA-cache/vitl_merge_3dataset_e50.pt"
         fname = "./vjepa2/configs/eval/vitl/in1k.yaml"
@@ -113,17 +98,36 @@ class ImgEncoder(nn.Module):
 
         self.projector = nn.Linear(1024, self.embed_dims)
 
-        # --- Predictor & frozen target encoder for auxiliary latent prediction ---
+        # --- Predictor + EMA target encoder for action-conditioned future prediction ---
         self.use_predictor = getattr(config, "use_predictor", False)
         self.use_predictor_features = getattr(config, "use_predictor_features", False)
+
+        # Spatial grid (shared by encoder and predictor); used to build context/target masks.
+        self._grid_h = resolution[0] // 16
+        self._grid_w = resolution[1] // 16
+        self._tokens_per_slot = self._grid_h * self._grid_w  # 16 * 32 = 512
+
         if self.use_predictor:
             ckpt = torch.load(pretrain_pt_path, map_location="cpu")
-            num_frames = 2
-            self.predictor = _load_predictor(ckpt, resolution, num_frames)
-            self.target_encoder = _load_target_encoder(ckpt, resolution, num_frames)
+            self.predictor = _load_predictor(
+                ckpt,
+                resolution,
+                num_frames=config.predictor_num_frames,
+                tubelet_size=config.predictor_tubelet_size,
+            )
+            self.target_encoder = _build_target_encoder(resolution, num_frames=2)
+            _load_target_encoder_weights(self.target_encoder, ckpt)
             del ckpt
+
+            # Action / state projection: ego_status delta and current state, both 11-dim,
+            # are projected to the encoder's 1024-dim token space and broadcast-added to
+            # the context tokens before going into the predictor. This injects conditioning
+            # without changing the predictor architecture (so pretrained weights still load).
+            self.action_proj = nn.Linear(config.action_dim, 1024)
+            self.state_proj = nn.Linear(config.action_dim, 1024)
+
             logger.info(
-                "Predictor params: %d (trainable) | Target encoder params: %d (frozen)",
+                "Predictor params: %d (trainable) | Target encoder params: %d (frozen / EMA)",
                 sum(p.numel() for p in self.predictor.parameters()),
                 sum(p.numel() for p in self.target_encoder.parameters()),
             )
@@ -131,55 +135,82 @@ class ImgEncoder(nn.Module):
         # Projector for predictor future features → planning dimension
         if self.use_predictor_features:
             self.future_projector = nn.Linear(1024, self.embed_dims)
-            self._pred_mask_ratio = getattr(config, "pred_mask_ratio", 0.5)
 
-    def forward(self,img,len_queue=None,**kwargs):
+        # Pre-allocated index ranges for context / target masks; reused every forward.
+        # Slot 0 = context (current tubelet from t0,t1). Slot 1 = target (future tubelet t1,t2).
+        self.register_buffer(
+            "_ctx_idx", torch.arange(0, self._tokens_per_slot, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "_tgt_idx",
+            torch.arange(self._tokens_per_slot, 2 * self._tokens_per_slot, dtype=torch.long),
+            persistent=False,
+        )
 
+    @torch.no_grad()
+    def ema_update_target_encoder(self, momentum: float):
+        """Update target_encoder = m * target_encoder + (1 - m) * online_encoder."""
+        if not self.use_predictor:
+            return
+        # img_backbone is the wrapper around vit_large; locate its ViT module.
+        online = self.img_backbone
+        # The wrapper stores the underlying ViT as `.backbone` or similar; fall back to params.
+        online_params = dict(online.named_parameters())
+        for name, target_p in self.target_encoder.named_parameters():
+            online_p = online_params.get(name, None)
+            if online_p is None:
+                # Try with a leading "backbone." prefix (the wrapper convention).
+                online_p = online_params.get("backbone." + name, None)
+            if online_p is None:
+                # Skip params that don't exist on the online side (e.g. wrapper-only modules).
+                continue
+            target_p.data.mul_(momentum).add_(online_p.data, alpha=1.0 - momentum)
+        # Also EMA-update buffers (e.g. running stats) when shapes match.
+        online_buffers = dict(online.named_buffers())
+        for name, target_b in self.target_encoder.named_buffers():
+            online_b = online_buffers.get(name, None) or online_buffers.get("backbone." + name, None)
+            if online_b is None or online_b.shape != target_b.shape or not torch.is_floating_point(target_b):
+                continue
+            target_b.data.mul_(momentum).add_(online_b.data, alpha=1.0 - momentum)
+
+    def build_predictor_masks(self, batch_size: int, device: torch.device):
+        """Return ([masks_ctx], [masks_tgt]) where each entry has shape [B, tokens_per_slot]."""
+        ctx = self._ctx_idx.to(device).unsqueeze(0).expand(batch_size, -1)
+        tgt = self._tgt_idx.to(device).unsqueeze(0).expand(batch_size, -1)
+        return [ctx], [tgt]
+
+    def encode_target_video(self, video: torch.Tensor) -> torch.Tensor:
+        """Run the frozen / EMA target encoder on a 2-frame video and return raw tokens.
+        video: [B, C, 2, H, W]. Returns [B, tokens_per_slot, 1024]."""
+        with torch.no_grad():
+            self.target_encoder.eval()
+            return self.target_encoder(video)
+
+    def forward(self, img, len_queue=None, **kwargs):
         B, N, C, H, W = img.size()
         img = img.reshape(B * N, C, H, W)
         if self.use_grid_mask:
             img = self.grid_mask(img)
         img = rearrange(img, '(B N) C H W -> B C N H W', B=B)
-        raw_tokens = self.img_backbone(img)  # [B, num_patches, 1024]
+        raw_tokens = self.img_backbone(img)  # [B, tokens_per_slot, 1024]
 
-        # Store raw tokens for predictor (before projection)
+        # Stash raw tokens for the model.forward() to consume (predictor runs there).
         self._last_raw_tokens = raw_tokens
         self._last_video_input = img
 
-        # Generate future features from predictor for planning injection
-        self._future_features = None
-        if self.use_predictor_features and hasattr(self, 'predictor'):
-            B_tok = raw_tokens.shape[0]
-            num_patches = raw_tokens.shape[1]
-            deterministic = not self.training
-            masks_ctx, masks_tgt = _generate_predictor_masks(
-                B_tok, num_patches, self._pred_mask_ratio, raw_tokens.device, deterministic=deterministic
-            )
-            ctx_tokens = apply_masks(raw_tokens, masks_ctx)
-            # During training: predictor is trainable; during eval: no grad needed
-            if self.training:
-                pred_tokens = self.predictor(ctx_tokens, masks_ctx, masks_tgt)  # [B, N_tgt, 1024]
-            else:
-                with torch.no_grad():
-                    pred_tokens = self.predictor(ctx_tokens, masks_ctx, masks_tgt)
-            self._future_features = self.future_projector(pred_tokens)  # [B, N_tgt, 256]
-
         img_feat = self.projector(raw_tokens)
-        img_feat = rearrange(img_feat, 'B (H W) C -> B C H W', H=16, W=32)
+        img_feat = rearrange(img_feat, 'B (H W) C -> B C H W', H=self._grid_h, W=self._grid_w)
 
         BN, C, H, W = img_feat.size()
         feat = img_feat.view(B, int(BN / B), C, H, W)
 
-        bs, num_cam, c, h, w = feat.shape#1,6,256,12,20
+        bs, num_cam, c, h, w = feat.shape  # 1,6,256,12,20
         spatial_shape = (h, w)
-        feat = feat.flatten(3).permute(1, 0, 3, 2)#6,1,240,256
-        #feat = feat +lidar2img_embed[:,:,None]
+        feat = feat.flatten(3).permute(1, 0, 3, 2)  # 6,1,240,256
 
-        spatial_shape = torch.as_tensor(
-            [spatial_shape], dtype=torch.long, device=feat.device)
-        level_start_index = torch.cat((spatial_shape.new_zeros(
-            (1,)), spatial_shape.prod(1).cumsum(0)[:-1]))
+        spatial_shape = torch.as_tensor([spatial_shape], dtype=torch.long, device=feat.device)
+        level_start_index = torch.cat((spatial_shape.new_zeros((1,)), spatial_shape.prod(1).cumsum(0)[:-1]))
 
         feat_flatten = feat.permute(0, 2, 1, 3)  # (num_cam, H*W, bs, embed_dims)
 
-        return feat_flatten, spatial_shape, level_start_index,kwargs
+        return feat_flatten, spatial_shape, level_start_index, kwargs

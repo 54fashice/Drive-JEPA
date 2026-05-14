@@ -155,13 +155,26 @@ class DriveJEPATargetBuilder(AbstractTargetBuilder):
         # agent_states, agent_labels = self._compute_agent_targets(annotations)
         # bev_semantic_map = self._compute_bev_semantic_map(annotations, scene.map_api, ego_pose)
 
-        return {
+        out = {
             "trajectory": trajectory,
             # "agent_states": agent_states,
             # "agent_labels": agent_labels,
             # "bev_semantic_map": bev_semantic_map,
-            "token":scene.scene_metadata.initial_token
+            "token": scene.scene_metadata.initial_token,
         }
+
+        # Future-frame supervision for the action-conditioned predictor.
+        # camera_feature_1 (in features) is the current frame t1 (last history frame).
+        # camera_feature_future is the first future frame t2, used only at training time
+        # to drive the target_encoder over the (t1, t2) tubelet.
+        if getattr(self._config, "use_predictor", False):
+            future_frame_idx = scene.scene_metadata.num_history_frames  # = t2
+            if future_frame_idx < len(scene.frames):
+                future_img = scene.frames[future_frame_idx].cameras.cam_f0.image[28:-28]
+                future_img = cv2.resize(future_img, (512, 256))
+                out["camera_feature_future"] = transforms.ToTensor()(future_img)
+
+        return out
 
     def _compute_agent_targets(self, annotations: Annotations) -> Tuple[torch.Tensor, torch.Tensor]:
         """

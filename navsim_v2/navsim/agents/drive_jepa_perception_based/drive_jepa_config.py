@@ -58,10 +58,20 @@ class DriveJEPAConfig:
     agent_box_weight: float = 0.1
     bev_semantic_weight: float = 1.0
 
-    # Predictor auxiliary loss
+    # Predictor auxiliary loss (action-conditioned future-frame latent prediction)
     use_predictor: bool = False
     pred_aux_weight: float = 1.0
-    pred_mask_ratio: float = 0.5  # fraction of patches masked for predictor target
+
+    # Predictor temporal config: grid_depth = predictor_num_frames // predictor_tubelet_size.
+    # With predictor_num_frames=4, tubelet_size=2 → 2 temporal slots: context = slot 0 (t0,t1), target = slot 1 (t1,t2).
+    predictor_num_frames: int = 4
+    predictor_tubelet_size: int = 2
+
+    # Action / state condition for predictor (ego_status is 11-dim).
+    action_dim: int = 11
+
+    # EMA momentum for the target encoder (a la BYOL / V-JEPA). 0.996 follows the VJEPA recipe.
+    target_ema_momentum: float = 0.996
 
     # Predictor feature injection into planning
     use_predictor_features: bool = False  # inject predictor's predicted future tokens into BEV cross-attention

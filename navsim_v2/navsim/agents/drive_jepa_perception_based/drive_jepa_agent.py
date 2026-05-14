@@ -93,8 +93,12 @@ class DriveJEPAAgent(AbstractAgent):
 
     def get_sensor_config(self):
         """Inherited, see superclass."""
+        # cam_f0 indices 2,3 are t0,t1 (history). When the action-conditioned predictor
+        # is on, also load frame 4 (= num_history_frames, the first future frame t2)
+        # so the target encoder can be supervised on (t1, t2) during training.
+        cam_f0_iters = [2, 3, 4] if getattr(self._config, "use_predictor", False) else [2, 3]
         return SensorConfig(
-            cam_f0=[2, 3],
+            cam_f0=cam_f0_iters,
             cam_l0=[3],
             cam_l1=[],
             cam_l2=[],
@@ -294,7 +298,7 @@ class DriveJEPAAgent(AbstractAgent):
 
         return trajectory_loss, min_loss, inter_loss, min_loss_list, inter_loss_list
     
-    def pad_loss(self, targets: Dict[str, torch.Tensor], pred: Dict[str, torch.Tensor], config: DriveJEPAConfig):
+    def pad_loss(self, features: Dict[str, torch.Tensor], targets: Dict[str, torch.Tensor], pred: Dict[str, torch.Tensor], config: DriveJEPAConfig):
         proposals = pred["proposals"]
         proposal_list = pred["proposal_list"]
         target_trajectory = targets["trajectory"]
@@ -336,10 +340,10 @@ class DriveJEPAAgent(AbstractAgent):
         else:
             bev_semantic_loss = 0
 
-        # Auxiliary latent prediction loss from predictor
-        pred_aux_loss = pred.get("pred_aux_loss", None)
-        if pred_aux_loss is None:
-            pred_aux_loss = 0
+        # Auxiliary latent prediction loss from action-conditioned predictor.
+        # Always computed inside compute_loss (not in forward) because the supervision
+        # target (frame t2) is only available via the target builder, i.e. on training data.
+        pred_aux_loss = self._predictor_aux_loss(features, targets, pred)
 
         loss = (
             config.trajectory_weight * trajectory_loss
@@ -378,13 +382,49 @@ class DriveJEPAAgent(AbstractAgent):
 
         return loss_dict
 
+    def _predictor_aux_loss(
+        self,
+        features: Dict[str, torch.Tensor],
+        targets: Dict[str, torch.Tensor],
+        pred: Dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        """Compute the action-conditioned future-prediction L1 loss and run EMA update.
+
+        Returns 0 (python int) if the predictor is disabled or supervision is missing.
+        EMA on the target encoder happens here so a single call site keeps the loop tidy.
+        """
+        if not self._config.use_predictor:
+            return 0
+        z_pred = pred.get("z_pred", None)
+        cam_future = targets.get("camera_feature_future", None)
+        cam_now = features.get("camera_feature_1", None)
+        if z_pred is None or cam_future is None or cam_now is None:
+            return 0
+
+        # has_future_frame mask: 1 = real t2 image stored, 0 = zero-fill placeholder.
+        # If absent (legacy cache rows), treat as all-valid for backwards compat.
+        has_future = targets.get("has_future_frame", None)
+        if has_future is None:
+            valid_mask = None
+        else:
+            valid_mask = has_future.to(z_pred.device).bool()
+
+        z_target = self._pad_model.compute_target_features(cam_now, cam_future)
+        loss = self._pad_model.predictor_loss(z_pred, z_target, valid_mask=valid_mask)
+
+        # EMA update target_encoder right after computing the target.
+        # This happens before optimizer.step() of the current iteration but matches the
+        # BYOL convention (target lags online encoder by one step).
+        self._pad_model.ema_update(self._config.target_ema_momentum)
+        return loss
+
     def compute_loss(
         self,
         features: Dict[str, torch.Tensor],
         targets: Dict[str, torch.Tensor],
         pred: Dict[str, torch.Tensor],
     ) -> Dict:
-        return self.pad_loss(targets, pred, self._config)
+        return self.pad_loss(features, targets, pred, self._config)
 
     def get_optimizers(self):
         # Smaller lr for vjepa encoder backbone

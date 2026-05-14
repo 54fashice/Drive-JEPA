@@ -15,7 +15,10 @@ config:
 
   use_predictor: True
   pred_aux_weight: 1.0
-  pred_mask_ratio: 0.5
+  target_ema_momentum: 0.996
+  predictor_num_frames: 4
+  predictor_tubelet_size: 2
+  action_dim: 11
   use_predictor_features: True
   use_scorer_future: True
 

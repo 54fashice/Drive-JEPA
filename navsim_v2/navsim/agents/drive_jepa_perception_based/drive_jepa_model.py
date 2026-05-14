@@ -1,11 +1,10 @@
-from typing import Dict
+from typing import Dict, Optional
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torchvision import transforms
-from vjepa2.src.masks.utils import apply_masks
 
 from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
 from navsim.planning.simulation.planner.pdm_planner.simulation_v2.pdm_simulator import PDMSimulator
@@ -23,23 +22,8 @@ from .traj_refiner import Traj_refiner
 proposal_sampling = TrajectorySampling(num_poses=40, interval_length=0.1)
 
 
-def _generate_random_masks(batch_size, num_patches, mask_ratio, device):
-    """Generate random context/target mask indices for the predictor.
-
-    Returns:
-        masks_ctx: list of one tensor [B, N_ctx] – indices of context patches
-        masks_tgt: list of one tensor [B, N_tgt] – indices of target patches
-    """
-    num_keep = max(1, int(num_patches * (1 - mask_ratio)))
-    noise = torch.rand(batch_size, num_patches, device=device)
-    ids_shuffle = torch.argsort(noise, dim=1)
-    ctx_ids = ids_shuffle[:, :num_keep].sort(dim=1).values
-    tgt_ids = ids_shuffle[:, num_keep:].sort(dim=1).values
-    return [ctx_ids], [tgt_ids]
-
-
 class FutureCrossAttention(nn.Module):
-    """Cross-attention: BEV queries attend to predictor's predicted future tokens."""
+    """Cross-attention: BEV queries attend to the predictor's predicted future tokens."""
 
     def __init__(self, d_model: int, num_heads: int = 8, dropout: float = 0.0):
         super().__init__()
@@ -48,10 +32,6 @@ class FutureCrossAttention(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, bev_feature, future_feature):
-        """
-        bev_feature: [B, N_bev, D]
-        future_feature: [B, N_future, D]
-        """
         attn_out, _ = self.cross_attn(query=bev_feature, key=future_feature, value=future_feature)
         return self.norm(bev_feature + self.dropout(attn_out))
 
@@ -88,6 +68,35 @@ class DriveJEPAModel(nn.Module):
         )
         return transforms.Compose([normalize])
 
+    def _predict_future_tokens(self, z_curr: torch.Tensor, ego_status: torch.Tensor) -> torch.Tensor:
+        """Run the action-conditioned predictor: context = encoder tokens for (t0,t1),
+        target = tokens at the next tubelet (t1,t2). Conditioning comes from the observed
+        ego_status delta s_t1 - s_t0 (last observed action) plus the current state s_t1.
+
+        z_curr: [B, tokens_per_slot, 1024]
+        ego_status: [B, T_hist, 11] — T_hist >= 2; last two rows are t0 and t1.
+
+        Returns z_pred: [B, tokens_per_slot, 1024] (predicted tokens at temporal slot 1).
+        """
+        backbone = self._backbone
+        B = z_curr.shape[0]
+
+        # action = s_t1 - s_t0, state = s_t1; both [B, 11]
+        s_t0 = ego_status[:, -2]
+        s_t1 = ego_status[:, -1]
+        action = s_t1 - s_t0
+        state = s_t1
+
+        # Project to 1024-dim and broadcast-add to encoder tokens.
+        action_emb = backbone.action_proj(action).unsqueeze(1)  # [B, 1, 1024]
+        state_emb = backbone.state_proj(state).unsqueeze(1)     # [B, 1, 1024]
+        z_ctx = z_curr + action_emb + state_emb
+
+        masks_ctx, masks_tgt = backbone.build_predictor_masks(B, z_curr.device)
+        # vit_predictor returns target tokens in the input embed_dim (1024).
+        z_pred = backbone.predictor(z_ctx, masks_ctx, masks_tgt)
+        return z_pred
+
     def forward(self, features: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         features["lidar2img"] = features["lidar2img"][:, 1:2]
         ego_status: torch.Tensor = features["ego_status"][:, -1]
@@ -101,10 +110,14 @@ class DriveJEPAModel(nn.Module):
         batch_size = ego_status.shape[0]
         image_feature = self._backbone(camera_feature, img_metas=features)  # b,64,64,64
 
-        # --- Auxiliary predictor forward (training only) ---
-        pred_aux_loss = None
-        if self.training and self._config.use_predictor and hasattr(self._backbone, 'predictor'):
-            pred_aux_loss = self._predictor_forward(camera_feature)
+        # --- Action-conditioned predictor: predict next-tubelet latent ---
+        z_pred = None
+        future_feat_for_planning = None
+        if self._config.use_predictor and hasattr(self._backbone, 'predictor'):
+            z_curr = self._backbone._last_raw_tokens  # [B, tokens_per_slot, 1024]
+            z_pred = self._predict_future_tokens(z_curr, features["ego_status"])
+            if self._config.use_predictor_features and hasattr(self._backbone, 'future_projector'):
+                future_feat_for_planning = self._backbone.future_projector(z_pred)  # [B, N, embed_dims]
 
         ego_feature = self.hist_encoding(ego_status)[:, None]
         bev_feature = ego_feature + self.init_feature.weight[None]
@@ -114,18 +127,14 @@ class DriveJEPAModel(nn.Module):
             bev_feature, proposals = refine(bev_feature, image_feature)
             proposal_list.append(proposals)
 
-        # --- Fuse predictor future features into BEV via cross-attention ---
-        if self._config.use_predictor_features and hasattr(self, 'future_cross_attn'):
-            future_feat = getattr(self._backbone, '_future_features', None)
-            if future_feat is not None:
-                bev_feature = self.future_cross_attn(bev_feature, future_feat)
+        # --- Inject predicted future features into BEV via cross-attention ---
+        if self._config.use_predictor_features and future_feat_for_planning is not None and hasattr(self, 'future_cross_attn'):
+            bev_feature = self.future_cross_attn(bev_feature, future_feat_for_planning)
 
         proposals = proposal_list[-1]
 
-        # Get future features for scorer
-        future_feat_for_scorer = None
-        if self._config.use_scorer_future:
-            future_feat_for_scorer = getattr(self._backbone, '_future_features', None)
+        # Future-aware scoring
+        future_feat_for_scorer = future_feat_for_planning if self._config.use_scorer_future else None
 
         pred_logit, pred_agents_states, pred_area_logit, bev_semantic_map, agent_states, agent_labels = self.scorer(
             proposals, bev_feature, future_features=future_feat_for_scorer
@@ -140,9 +149,10 @@ class DriveJEPAModel(nn.Module):
         output["bev_semantic_map"] = bev_semantic_map
         output["agent_states"] = agent_states
         output["agent_labels"] = agent_labels
+        output["z_pred"] = z_pred  # raw 1024-dim predicted tokens (None if predictor disabled)
 
         pdm_score = torch.sigmoid(pred_logit)[:, :, -1]
-        
+
         if 'past_ego_simulated_states' in features and features['past_ego_simulated_states'] is not None:
             pdm_score = self.calibrate_score(features, proposals, pdm_score)
 
@@ -151,48 +161,50 @@ class DriveJEPAModel(nn.Module):
 
         output["trajectory"] = trajectory
         output["pdm_score"] = pdm_score
-        output["pred_aux_loss"] = pred_aux_loss
 
         return output
 
-    @torch.no_grad()
-    def _target_encoder_forward(self, video_tensor):
-        """Run frozen target encoder and return all patch tokens [B, N, D]."""
-        return self._backbone.target_encoder(video_tensor)  # [B, num_patches, 1024]
+    def compute_target_features(self, cam_f_1: torch.Tensor, cam_f_future: torch.Tensor) -> torch.Tensor:
+        """Build the (t1, t2) 2-frame video and run the frozen / EMA target encoder.
 
-    def _predictor_forward(self, camera_feature):
-        """Compute auxiliary latent prediction loss.
+        cam_f_1: [B, C, H, W] — current frame (t1), already in tensor form (no normalize yet).
+        cam_f_future: [B, C, H, W] — future frame (t2).
 
-        Uses cached encoder tokens (from the main forward) and frozen target_encoder
-        to compute a latent prediction loss via the predictor.
+        Returns z_target: [B, tokens_per_slot, 1024] (detached; no grads).
         """
-        # Reuse the raw 1024-dim encoder tokens from the main forward pass
-        encoder_tokens = self._backbone._last_raw_tokens  # [B, num_patches, 1024]
-        video = self._backbone._last_video_input           # [B, C, N, H, W]
-        B = encoder_tokens.shape[0]
+        cam_f_1 = self.transform(cam_f_1)
+        cam_f_future = self.transform(cam_f_future)
+        video = torch.cat([cam_f_1[:, None], cam_f_future[:, None]], dim=1)  # [B, 2, C, H, W]
+        B, N, C, H, W = video.shape
+        video = video.permute(0, 2, 1, 3, 4).contiguous()  # [B, C, 2, H, W]
+        return self._backbone.encode_target_video(video).detach()
 
-        # 1. Target tokens from frozen target encoder (no grad)
-        with torch.no_grad():
-            target_tokens = self._target_encoder_forward(video)  # [B, num_patches, 1024]
+    def predictor_loss(
+        self,
+        z_pred: torch.Tensor,
+        z_target: torch.Tensor,
+        valid_mask: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """L1-style (smooth L1) latent prediction loss with optional per-sample mask.
 
-        num_patches = encoder_tokens.shape[1]
-        mask_ratio = self._config.pred_mask_ratio
+        valid_mask: [B] bool/float. Samples with mask==0 are excluded from the loss.
+        Returns 0 when no sample is valid (so the loss term contributes nothing).
+        """
+        if valid_mask is None:
+            return F.smooth_l1_loss(z_pred, z_target)
+        valid = valid_mask.to(z_pred.dtype).view(-1)
+        if valid.sum() < 1:
+            return z_pred.sum() * 0.0
+        # Per-element smooth L1 then mean over valid samples only.
+        per_sample = F.smooth_l1_loss(z_pred, z_target, reduction="none").mean(dim=(1, 2))  # [B]
+        return (per_sample * valid).sum() / valid.sum().clamp_min(1.0)
 
-        # 2. Generate random masks
-        masks_ctx, masks_tgt = _generate_random_masks(B, num_patches, mask_ratio, encoder_tokens.device)
+    @torch.no_grad()
+    def ema_update(self, momentum: Optional[float] = None):
+        if momentum is None:
+            momentum = self._config.target_ema_momentum
+        self._backbone.ema_update_target_encoder(momentum)
 
-        # 3. Predictor forward: predict target tokens from context tokens
-        ctx_tokens = apply_masks(encoder_tokens, masks_ctx)  # [B, N_ctx, 1024]
-        pred_tokens = self._backbone.predictor(ctx_tokens, masks_ctx, masks_tgt)  # [B, N_tgt, 1024]
-
-        # 4. Extract target tokens at masked positions
-        with torch.no_grad():
-            actual_tgt = apply_masks(target_tokens, masks_tgt)  # [B, N_tgt, 1024]
-
-        # Smooth L1 loss (huber loss)
-        loss = F.smooth_l1_loss(pred_tokens, actual_tgt)
-        return loss
-    
     def calibrate_score(self, features, proposals, pdm_score):
         past_ego_simulated_states = features['past_ego_simulated_states']
         observation_interval = features['observation_interval']
@@ -201,7 +213,7 @@ class DriveJEPAModel(nn.Module):
 
         if past_ego_simulated_states is None:
             return pdm_score
-        
+
         # TODO: 1. simulate states; 2. calculate EC; 3. Calibrate pdm_score
         trajectory_states = []
         for model_trajectory in proposals.squeeze():
@@ -215,15 +227,15 @@ class DriveJEPAModel(nn.Module):
         trajectory_states = np.stack(trajectory_states, axis=0)
         extended = np.zeros((*trajectory_states.shape[:-1], 11), dtype=trajectory_states.dtype)
         extended[:, :, :3] = trajectory_states
-        
+
         simulated_states = self._simulator.simulate_proposals(extended, initial_ego_state)  # 32,41,11
-        
+
         for idx, sim_state in enumerate(simulated_states):
             interval_length = 0.1
             overlap_start = int(observation_interval / interval_length)
 
-            current_states = past_ego_simulated_states 
-            next_states = sim_state 
+            current_states = past_ego_simulated_states
+            next_states = sim_state
 
             # Ensure they have the same shape
             assert (

@@ -210,3 +210,5 @@ __marimo__/
 exp/
 external/
 model_cache/navsim_v2/vjepa21/
+docker/
+.local/

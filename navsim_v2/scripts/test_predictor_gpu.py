@@ -1,5 +1,15 @@
-"""GPU forward-pass test: run DriveJEPAModel with use_predictor=True on a single dummy batch."""
-import os, sys
+"""GPU forward + backward test for the action-conditioned future-prediction predictor.
+
+What we verify:
+  1. The model instantiates and the predictor + EMA target encoder load pretrained weights.
+  2. forward() returns z_pred with shape [B, tokens_per_slot, 1024] (raw 1024-dim predictor output).
+  3. The L1 latent prediction loss vs (t1, t2) target encoder is finite and gives non-zero
+     gradients to the online encoder, predictor, action/state projections, and future_projector.
+  4. The target encoder receives NO gradients (it's EMA-updated, not trained).
+  5. EMA update changes target_encoder weights when online encoder has drifted.
+"""
+import os
+import sys
 
 navsim_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, navsim_root)
@@ -9,6 +19,7 @@ os.chdir(navsim_root)
 assert os.getenv("NAVSIM_EXP_ROOT"), "Set NAVSIM_EXP_ROOT first"
 
 import torch
+
 from navsim.agents.drive_jepa_perception_based.drive_jepa_config import DriveJEPAConfig
 from navsim.agents.drive_jepa_perception_based.drive_jepa_model import DriveJEPAModel
 
@@ -17,18 +28,18 @@ print("Device:", device)
 
 config = DriveJEPAConfig()
 config.use_predictor = True
+config.use_predictor_features = True
+config.use_scorer_future = True
 
 print("Creating model ...")
 model = DriveJEPAModel(config)
 model = model.to(device)
 model.train()
 
-# Count params
 trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
 frozen = sum(p.numel() for p in model.parameters() if not p.requires_grad)
 print("Trainable: {:,} | Frozen: {:,}".format(trainable, frozen))
 
-# Create dummy inputs
 B = 2
 features = {
     "camera_feature_1": torch.randn(B, 3, 256, 512, device=device),
@@ -39,8 +50,7 @@ features = {
 }
 
 print("Running forward pass ...")
-with torch.cuda.amp.autocast(enabled=False):
-    output = model(features)
+output = model(features)
 
 print("\n=== Output keys ===")
 for k, v in output.items():
@@ -51,25 +61,89 @@ for k, v in output.items():
     else:
         print("  %s: %s" % (k, type(v).__name__))
 
-pred_aux_loss = output.get("pred_aux_loss", None)
-print("\npred_aux_loss:", pred_aux_loss)
+z_pred = output.get("z_pred", None)
+assert z_pred is not None, "z_pred is None even though use_predictor=True!"
+print("\nz_pred shape:", list(z_pred.shape))
+assert z_pred.shape[-1] == 1024, "z_pred must be 1024-dim (raw encoder dim)"
 
-if pred_aux_loss is not None:
-    print("Backward on pred_aux_loss ...")
-    pred_aux_loss.backward(retain_graph=True)
-    # Check that predictor grads are non-zero
-    pred_grad_norm = 0.0
-    for p in model._backbone.predictor.parameters():
+# --- Build a (t1, t2) target ---
+cam_now = features["camera_feature_1"]
+cam_future = torch.randn(B, 3, 256, 512, device=device)
+print("\nComputing target features via EMA target encoder ...")
+z_target = model.compute_target_features(cam_now, cam_future)
+print("z_target shape:", list(z_target.shape))
+assert z_target.shape == z_pred.shape, "z_pred and z_target must match in shape"
+assert not z_target.requires_grad, "z_target must be detached"
+
+loss = model.predictor_loss(z_pred, z_target)
+print("predictor_loss (no mask):", float(loss.detach()))
+assert torch.isfinite(loss), "Loss must be finite"
+
+# Mask path: sample 0 valid, sample 1 invalid.
+mask_partial = torch.tensor([1, 0], dtype=torch.bool, device=device)
+loss_masked = model.predictor_loss(z_pred, z_target, valid_mask=mask_partial)
+print("predictor_loss (mask=[1,0]):", float(loss_masked.detach()))
+assert torch.isfinite(loss_masked)
+
+# All-invalid mask: loss should be zero (no contribution).
+mask_zero = torch.zeros(B, dtype=torch.bool, device=device)
+loss_all_zero = model.predictor_loss(z_pred, z_target, valid_mask=mask_zero)
+print("predictor_loss (mask=all zero):", float(loss_all_zero.detach()))
+assert float(loss_all_zero.detach()) == 0.0, "All-zero mask must produce zero loss"
+
+print("\nBackward on predictor_loss ...")
+loss.backward(retain_graph=True)
+
+
+def _grad_norm(params):
+    g = 0.0
+    for p in params:
         if p.grad is not None:
-            pred_grad_norm += p.grad.norm().item() ** 2
-    pred_grad_norm = pred_grad_norm ** 0.5
-    print("Predictor grad norm: %.6f" % pred_grad_norm)
+            g += p.grad.detach().norm().item() ** 2
+    return g ** 0.5
 
-    # Check that target_encoder grads are zero
-    te_has_grad = any(p.grad is not None and p.grad.abs().sum() > 0
-                      for p in model._backbone.target_encoder.parameters())
-    print("Target encoder has gradients:", te_has_grad, "(should be False)")
-else:
-    print("ERROR: pred_aux_loss is None even though use_predictor=True!")
 
-print("\nGPU forward test PASSED!")
+pred_grad = _grad_norm(model._backbone.predictor.parameters())
+enc_grad = _grad_norm(model._backbone.img_backbone.parameters())
+action_proj_grad = _grad_norm(model._backbone.action_proj.parameters())
+state_proj_grad = _grad_norm(model._backbone.state_proj.parameters())
+future_proj_grad = _grad_norm(model._backbone.future_projector.parameters())
+print("predictor grad norm:   %.6f (expected > 0)" % pred_grad)
+print("online enc grad norm:  %.6f (expected > 0)" % enc_grad)
+print("action_proj grad norm: %.6f (expected > 0)" % action_proj_grad)
+print("state_proj grad norm:  %.6f (expected > 0)" % state_proj_grad)
+print("future_projector grad: %.6f (note: only gets grads via BEV/scorer path)" % future_proj_grad)
+assert pred_grad > 0, "predictor must receive gradients"
+assert enc_grad > 0, "online encoder must receive gradients (predictor backward propagates through it)"
+assert action_proj_grad > 0, "action_proj must receive gradients"
+assert state_proj_grad > 0, "state_proj must receive gradients"
+
+# Target encoder must have NO grads.
+te_has_grad = any(
+    p.grad is not None and p.grad.detach().abs().sum() > 0
+    for p in model._backbone.target_encoder.parameters()
+)
+print("target_encoder has gradients:", te_has_grad, "(should be False)")
+assert not te_has_grad
+
+# --- EMA update sanity ---
+print("\nSanity: drift the online encoder, then EMA-update target. Target should move.")
+# Take a snapshot of one target encoder param
+te_param_name, te_param = next(iter(model._backbone.target_encoder.named_parameters()))
+te_before = te_param.detach().clone()
+
+# Manually perturb the matching online param to simulate optimizer step.
+online_params = dict(model._backbone.img_backbone.named_parameters())
+match = online_params.get(te_param_name, None)
+if match is None:
+    match = online_params.get("backbone." + te_param_name, None)
+assert match is not None, "could not find matching online param for {}".format(te_param_name)
+with torch.no_grad():
+    match.add_(torch.randn_like(match) * 1e-2)
+
+model.ema_update(momentum=0.5)  # large drift so the change is visible
+diff = (te_param.detach() - te_before).abs().max().item()
+print("max abs change to target param after EMA update: %.6e" % diff)
+assert diff > 0, "EMA update did not change target encoder"
+
+print("\nAll predictor / EMA checks PASSED.")
