@@ -164,19 +164,33 @@ class DriveJEPAModel(nn.Module):
 
         return output
 
-    def compute_target_features(self, cam_f_1: torch.Tensor, cam_f_future: torch.Tensor) -> torch.Tensor:
-        """Build the (t1, t2) 2-frame video and run the frozen / EMA target encoder.
+    def compute_target_features(
+        self,
+        cam_f_0: torch.Tensor,
+        cam_f_1: torch.Tensor,
+        cam_f_future: torch.Tensor,
+    ) -> torch.Tensor:
+        """Build the target video and run the frozen / EMA target encoder.
 
-        cam_f_1: [B, C, H, W] — current frame (t1), already in tensor form (no normalize yet).
+        Default layout is [t0, t1, t1, t2]. With tubelet_size=2 this gives two
+        temporal slots: slot 0 = current context [t0,t1], slot 1 = future target
+        [t1,t2]. `encode_target_video()` returns only the future slot.
+
+        cam_f_0: [B, C, H, W] — previous observed frame (t0), unnormalized.
+        cam_f_1: [B, C, H, W] — current frame (t1), unnormalized.
         cam_f_future: [B, C, H, W] — future frame (t2).
 
         Returns z_target: [B, tokens_per_slot, 1024] (detached; no grads).
         """
+        cam_f_0 = self.transform(cam_f_0)
         cam_f_1 = self.transform(cam_f_1)
         cam_f_future = self.transform(cam_f_future)
-        video = torch.cat([cam_f_1[:, None], cam_f_future[:, None]], dim=1)  # [B, 2, C, H, W]
+        video = torch.cat(
+            [cam_f_0[:, None], cam_f_1[:, None], cam_f_1[:, None], cam_f_future[:, None]],
+            dim=1,
+        )  # [B, 4, C, H, W]
         B, N, C, H, W = video.shape
-        video = video.permute(0, 2, 1, 3, 4).contiguous()  # [B, C, 2, H, W]
+        video = video.permute(0, 2, 1, 3, 4).contiguous()  # [B, C, 4, H, W]
         return self._backbone.encode_target_video(video).detach()
 
     def predictor_loss(

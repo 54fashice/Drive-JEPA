@@ -388,17 +388,19 @@ class DriveJEPAAgent(AbstractAgent):
         targets: Dict[str, torch.Tensor],
         pred: Dict[str, torch.Tensor],
     ) -> torch.Tensor:
-        """Compute the action-conditioned future-prediction L1 loss and run EMA update.
+        """Compute the action-conditioned future-prediction L1 loss.
 
-        Returns 0 (python int) if the predictor is disabled or supervision is missing.
-        EMA on the target encoder happens here so a single call site keeps the loop tidy.
+        Returns 0 if the predictor is disabled or supervision is missing. The
+        EMA target encoder update is intentionally *not* done here; it is run
+        after optimizer.step() by AgentLightningModule.optimizer_step().
         """
         if not self._config.use_predictor:
             return 0
         z_pred = pred.get("z_pred", None)
         cam_future = targets.get("camera_feature_future", None)
+        cam_prev = features.get("camera_feature_2", None)
         cam_now = features.get("camera_feature_1", None)
-        if z_pred is None or cam_future is None or cam_now is None:
+        if z_pred is None or cam_future is None or cam_prev is None or cam_now is None:
             return 0
 
         # has_future_frame mask: 1 = real t2 image stored, 0 = zero-fill placeholder.
@@ -409,14 +411,16 @@ class DriveJEPAAgent(AbstractAgent):
         else:
             valid_mask = has_future.to(z_pred.device).bool()
 
-        z_target = self._pad_model.compute_target_features(cam_now, cam_future)
-        loss = self._pad_model.predictor_loss(z_pred, z_target, valid_mask=valid_mask)
+        z_target = self._pad_model.compute_target_features(cam_prev, cam_now, cam_future)
+        return self._pad_model.predictor_loss(z_pred, z_target, valid_mask=valid_mask)
 
-        # EMA update target_encoder right after computing the target.
-        # This happens before optimizer.step() of the current iteration but matches the
-        # BYOL convention (target lags online encoder by one step).
-        self._pad_model.ema_update(self._config.target_ema_momentum)
-        return loss
+    @torch.no_grad()
+    def update_target_encoder_ema(self) -> None:
+        """Update the target encoder after optimizer.step()."""
+        if not getattr(self._config, "use_predictor", False):
+            return
+        if hasattr(self._pad_model, "ema_update"):
+            self._pad_model.ema_update(self._config.target_ema_momentum)
 
     def compute_loss(
         self,

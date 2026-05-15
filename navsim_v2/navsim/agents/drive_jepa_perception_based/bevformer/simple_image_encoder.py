@@ -44,7 +44,7 @@ def _load_predictor(checkpoint_dict, resolution, num_frames, tubelet_size):
     return predictor
 
 
-def _build_target_encoder(resolution, num_frames):
+def _build_target_encoder(resolution, num_frames, tubelet_size):
     """Build a target encoder (same arch as the online encoder). Initial weights come from
     the pretrained `target_encoder` field in the checkpoint; thereafter it is updated by EMA
     from the online encoder and never receives gradients."""
@@ -52,7 +52,7 @@ def _build_target_encoder(resolution, num_frames):
         input_size=resolution,
         num_frames=num_frames,
         patch_size=16,
-        tubelet_size=2,
+        tubelet_size=tubelet_size,
         uniform_power=True,
         use_rope=True,
         use_activation_checkpointing=True,
@@ -115,7 +115,11 @@ class ImgEncoder(nn.Module):
                 num_frames=config.predictor_num_frames,
                 tubelet_size=config.predictor_tubelet_size,
             )
-            self.target_encoder = _build_target_encoder(resolution, num_frames=2)
+            self.target_encoder = _build_target_encoder(
+                resolution,
+                num_frames=config.predictor_num_frames,
+                tubelet_size=config.predictor_tubelet_size,
+            )
             _load_target_encoder_weights(self.target_encoder, ckpt)
             del ckpt
 
@@ -168,7 +172,9 @@ class ImgEncoder(nn.Module):
         # Also EMA-update buffers (e.g. running stats) when shapes match.
         online_buffers = dict(online.named_buffers())
         for name, target_b in self.target_encoder.named_buffers():
-            online_b = online_buffers.get(name, None) or online_buffers.get("backbone." + name, None)
+            online_b = online_buffers.get(name, None)
+            if online_b is None:
+                online_b = online_buffers.get("backbone." + name, None)
             if online_b is None or online_b.shape != target_b.shape or not torch.is_floating_point(target_b):
                 continue
             target_b.data.mul_(momentum).add_(online_b.data, alpha=1.0 - momentum)
@@ -180,11 +186,19 @@ class ImgEncoder(nn.Module):
         return [ctx], [tgt]
 
     def encode_target_video(self, video: torch.Tensor) -> torch.Tensor:
-        """Run the frozen / EMA target encoder on a 2-frame video and return raw tokens.
-        video: [B, C, 2, H, W]. Returns [B, tokens_per_slot, 1024]."""
+        """Run the frozen / EMA target encoder and return the future temporal slot.
+
+        video: [B, C, predictor_num_frames, H, W]. For the default 4-frame clip
+        [t0, t1, t1, t2], the encoder returns two temporal tubelets. We keep the
+        last tubelet so its temporal position matches the predictor target mask.
+        Returns [B, tokens_per_slot, 1024].
+        """
         with torch.no_grad():
             self.target_encoder.eval()
-            return self.target_encoder(video)
+            tokens = self.target_encoder(video)
+            if tokens.shape[1] > self._tokens_per_slot:
+                return tokens[:, -self._tokens_per_slot:]
+            return tokens
 
     def forward(self, img, len_queue=None, **kwargs):
         B, N, C, H, W = img.size()

@@ -168,11 +168,18 @@ class DriveJEPATargetBuilder(AbstractTargetBuilder):
         # camera_feature_future is the first future frame t2, used only at training time
         # to drive the target_encoder over the (t1, t2) tubelet.
         if getattr(self._config, "use_predictor", False):
+            future_tensor = torch.zeros((3, 256, 512), dtype=torch.float32)
+            has_future = torch.tensor(0, dtype=torch.uint8)
             future_frame_idx = scene.scene_metadata.num_history_frames  # = t2
             if future_frame_idx < len(scene.frames):
-                future_img = scene.frames[future_frame_idx].cameras.cam_f0.image[28:-28]
-                future_img = cv2.resize(future_img, (512, 256))
-                out["camera_feature_future"] = transforms.ToTensor()(future_img)
+                future_camera = scene.frames[future_frame_idx].cameras.cam_f0
+                if future_camera.image is not None:
+                    future_img = future_camera.image[28:-28]
+                    future_img = cv2.resize(future_img, (512, 256))
+                    future_tensor = transforms.ToTensor()(future_img)
+                    has_future = torch.tensor(1, dtype=torch.uint8)
+            out["camera_feature_future"] = future_tensor
+            out["has_future_frame"] = has_future
 
         return out
 

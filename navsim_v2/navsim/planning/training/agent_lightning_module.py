@@ -92,3 +92,10 @@ class AgentLightningModule(pl.LightningModule):
     def configure_optimizers(self):
         """Inherited, see superclass."""
         return self.agent.get_optimizers()
+
+    def optimizer_step(self, *args, **kwargs):
+        """Run optimizer.step(), then update EMA teacher modules if the agent has any."""
+        super().optimizer_step(*args, **kwargs)
+        update_ema = getattr(self.agent, "update_target_encoder_ema", None)
+        if update_ema is not None:
+            update_ema()

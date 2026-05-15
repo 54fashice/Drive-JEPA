@@ -67,10 +67,11 @@ print("\nz_pred shape:", list(z_pred.shape))
 assert z_pred.shape[-1] == 1024, "z_pred must be 1024-dim (raw encoder dim)"
 
 # --- Build a (t1, t2) target ---
+cam_prev = features["camera_feature_2"]
 cam_now = features["camera_feature_1"]
 cam_future = torch.randn(B, 3, 256, 512, device=device)
 print("\nComputing target features via EMA target encoder ...")
-z_target = model.compute_target_features(cam_now, cam_future)
+z_target = model.compute_target_features(cam_prev, cam_now, cam_future)
 print("z_target shape:", list(z_target.shape))
 assert z_target.shape == z_pred.shape, "z_pred and z_target must match in shape"
 assert not z_target.requires_grad, "z_target must be detached"
