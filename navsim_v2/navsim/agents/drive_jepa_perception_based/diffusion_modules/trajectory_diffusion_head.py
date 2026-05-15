@@ -139,6 +139,84 @@ def _farthest_point_sample(anchors: np.ndarray, num_samples: int) -> np.ndarray:
 	return anchors[np.asarray(selected, dtype=np.int64)]
 
 
+def _kmeans_medoids(anchors: np.ndarray, num_samples: int, num_iters: int = 25, seed: int = 0) -> np.ndarray:
+	"""Select representative trajectory anchors using deterministic k-means medoids."""
+	if anchors.shape[0] <= num_samples:
+		return anchors
+
+	features = anchors[..., :2].reshape(anchors.shape[0], -1).astype(np.float32)
+	features = (features - features.mean(axis=0, keepdims=True)) / (features.std(axis=0, keepdims=True) + 1e-6)
+
+	rng = np.random.default_rng(seed)
+	centers = np.empty((num_samples, features.shape[1]), dtype=np.float32)
+	first = int(np.argmin(np.linalg.norm(features, axis=1)))
+	centers[0] = features[first]
+	closest_dist = np.sum((features - centers[0]) ** 2, axis=1)
+	for center_idx in range(1, num_samples):
+		prob = closest_dist / np.maximum(closest_dist.sum(), 1e-12)
+		chosen = int(rng.choice(features.shape[0], p=prob))
+		centers[center_idx] = features[chosen]
+		closest_dist = np.minimum(closest_dist, np.sum((features - centers[center_idx]) ** 2, axis=1))
+
+	labels = np.zeros(features.shape[0], dtype=np.int64)
+	for _ in range(num_iters):
+		dist = np.sum((features[:, None, :] - centers[None, :, :]) ** 2, axis=-1)
+		labels = np.argmin(dist, axis=1)
+		new_centers = centers.copy()
+		for center_idx in range(num_samples):
+			members = features[labels == center_idx]
+			if len(members) > 0:
+				new_centers[center_idx] = members.mean(axis=0)
+		if np.allclose(new_centers, centers):
+			break
+		centers = new_centers
+
+	selected = []
+	for center_idx in range(num_samples):
+		member_idx = np.where(labels == center_idx)[0]
+		if len(member_idx) == 0:
+			idx = int(np.argmin(np.sum((features - centers[center_idx]) ** 2, axis=1)))
+		else:
+			member_features = features[member_idx]
+			idx = int(member_idx[np.argmin(np.sum((member_features - centers[center_idx]) ** 2, axis=1))])
+		selected.append(idx)
+
+	# Fill rare duplicates with farthest unused anchors.
+	unique_selected = []
+	used = set()
+	for idx in selected:
+		if idx not in used:
+			unique_selected.append(idx)
+			used.add(idx)
+	if len(unique_selected) < num_samples:
+		min_dist = np.full(features.shape[0], np.inf, dtype=np.float32)
+		for idx in unique_selected:
+			min_dist = np.minimum(min_dist, np.sum((features - features[idx]) ** 2, axis=1))
+		for idx in np.argsort(-min_dist):
+			idx = int(idx)
+			if idx not in used:
+				unique_selected.append(idx)
+				used.add(idx)
+				if len(unique_selected) == num_samples:
+					break
+
+	return anchors[np.asarray(unique_selected[:num_samples], dtype=np.int64)]
+
+
+def _select_anchors(anchors: np.ndarray, num_samples: int, method: str) -> np.ndarray:
+	method = (method or "kmeans").lower()
+	if method in {"kmeans", "kmeans_medoid", "medoid"}:
+		return _kmeans_medoids(anchors, num_samples)
+	if method in {"fps", "farthest", "farthest_point"}:
+		return _farthest_point_sample(anchors, num_samples)
+	if method in {"uniform", "linspace"}:
+		indices = np.linspace(0, anchors.shape[0] - 1, min(num_samples, anchors.shape[0])).round().astype(np.int64)
+		return anchors[indices]
+	if method in {"first", "head"}:
+		return anchors[:num_samples]
+	raise ValueError(f"Unsupported diffusion anchor selection method: {method}")
+
+
 class AnchorDiffusionTrajectoryHead(nn.Module):
 	"""Anchor-guided trajectory diffusion/refinement head for Drive-JEPA.
 
@@ -161,11 +239,12 @@ class AnchorDiffusionTrajectoryHead(nn.Module):
 		self.trunc_t = int(getattr(config, "diffusion_trunc_t", 8))
 		self.max_delta_xy = float(getattr(config, "diffusion_max_delta_xy", 8.0))
 		self.max_delta_heading = float(getattr(config, "diffusion_max_delta_heading", 1.0))
+		self.use_query_embedding = bool(getattr(config, "diffusion_use_query_embedding", True))
 
 		anchor_path = _resolve_anchor_path(getattr(config, "diffusion_anchor_path", ""))
 		anchors_np = np.load(anchor_path).astype(np.float32)
 		anchors_np = _resample_anchor_horizon(anchors_np, self.num_poses)
-		anchors_np = _farthest_point_sample(anchors_np, self.num_modes)
+		anchors_np = _select_anchors(anchors_np, self.num_modes, getattr(config, "diffusion_anchor_select", "kmeans"))
 		if anchors_np.shape[-1] < self.state_size:
 			pad = np.zeros((*anchors_np.shape[:-1], self.state_size - anchors_np.shape[-1]), dtype=anchors_np.dtype)
 			anchors_np = np.concatenate([anchors_np, pad], axis=-1)
@@ -193,6 +272,8 @@ class AnchorDiffusionTrajectoryHead(nn.Module):
 		)
 		self.mode_embedding = nn.Embedding(self.num_modes, self.embed_dims)
 		self.step_type_embedding = nn.Embedding(self.num_poses, self.embed_dims)
+		if self.use_query_embedding:
+			self.query_embedding = nn.Embedding(self.num_modes * self.num_poses, self.embed_dims)
 
 		self.refiners = nn.ModuleList(
 			[Bev_refiner(config, self.num_modes, self.num_poses, config.traj_proposal_query) for _ in range(self.num_layers)]
@@ -247,7 +328,10 @@ class AnchorDiffusionTrajectoryHead(nn.Module):
 
 		time_feature = self.time_mlp(timesteps.float()).to(dtype=traj_feature.dtype).unsqueeze(1)
 		ego_context = self.ego_projector(ego_feature.squeeze(1)).unsqueeze(1).to(dtype=traj_feature.dtype)
-		return traj_feature + anchor_feature[None].to(dtype=traj_feature.dtype) + time_feature + ego_context
+		query_feature = 0.0
+		if self.use_query_embedding:
+			query_feature = self.query_embedding.weight[None].to(dtype=traj_feature.dtype)
+		return traj_feature + anchor_feature[None].to(dtype=traj_feature.dtype) + query_feature + time_feature + ego_context
 
 	def _apply_delta(self, base_traj: torch.Tensor, raw_delta: torch.Tensor) -> torch.Tensor:
 		delta_xy = torch.tanh(raw_delta[..., :2]) * self.max_delta_xy
@@ -362,7 +446,8 @@ class AnchorDiffusionTrajectoryHead(nn.Module):
 			per_mode_loss = F.smooth_l1_loss(proposals, target_per_mode, reduction="none").mean(dim=(-1, -2))
 			min_loss = per_mode_loss.amin(dim=1).mean()
 
-			if layer_idx < len(logits_list):
+			cls_weight = float(getattr(self.config, "diffusion_cls_weight", 1.0))
+			if cls_weight > 0.0 and layer_idx < len(logits_list):
 				cls_loss = F.cross_entropy(logits_list[layer_idx], mode_idx)
 			else:
 				cls_loss = target_traj.new_tensor(0.0)
@@ -388,9 +473,9 @@ class AnchorDiffusionTrajectoryHead(nn.Module):
 		min_weight = float(getattr(self.config, "diffusion_min_weight", 0.5))
 		smooth_weight = float(getattr(self.config, "diffusion_smooth_weight", 0.05))
 
-		diffusion_loss = reg_weight * total_reg + cls_weight * total_cls + min_weight * total_min + smooth_weight * total_smooth
+		diffusion_aux_loss = reg_weight * total_reg + cls_weight * total_cls + min_weight * total_min + smooth_weight * total_smooth
 		return {
-			"diffusion_loss": diffusion_loss,
+			"diffusion_aux_loss": diffusion_aux_loss,
 			"diffusion_reg_loss": total_reg.detach(),
 			"diffusion_cls_loss": total_cls.detach(),
 			"diffusion_min_loss": total_min.detach(),

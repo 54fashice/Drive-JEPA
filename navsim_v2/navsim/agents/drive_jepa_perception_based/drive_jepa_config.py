@@ -62,18 +62,21 @@ class DriveJEPAConfig:
     use_diffusion_head: bool = False
     diffusion_anchor_path: str = ""  # defaults to ${NAVSIM_DEVKIT_ROOT}/data/8192.npy when empty
     diffusion_anchor_num: int = 32
-    diffusion_num_layers: int = 2
+    diffusion_anchor_select: str = "kmeans"
+    diffusion_num_layers: int = 4
     diffusion_train_timesteps: int = 1000
-    diffusion_train_t_max: int = 50
-    diffusion_infer_steps: int = 2
-    diffusion_trunc_t: int = 8
+    diffusion_train_t_max: int = 8
+    diffusion_infer_steps: int = 1
+    diffusion_trunc_t: int = 0
     diffusion_max_delta_xy: float = 8.0
     diffusion_max_delta_heading: float = 1.0
-    diffusion_loss_weight: float = 1.0
+    diffusion_aux_loss_weight: float = 0.1
+    diffusion_loss_weight: float = 1.0  # deprecated: kept for older configs
     diffusion_reg_weight: float = 1.0
-    diffusion_cls_weight: float = 1.0
-    diffusion_min_weight: float = 0.5
-    diffusion_smooth_weight: float = 0.05
+    diffusion_cls_weight: float = 0.0
+    diffusion_min_weight: float = 0.25
+    diffusion_smooth_weight: float = 0.01
+    diffusion_use_query_embedding: bool = True
 
     # Shared anchor path for non-diffusion pseudo-target losses
     anchor_path: str = ""

@@ -20,11 +20,17 @@ config:
   diffusion_anchor_path: ${oc.env:NAVSIM_DEVKIT_ROOT}/data/8192.npy
   anchor_path: ${oc.env:NAVSIM_DEVKIT_ROOT}/data/8192.npy
   diffusion_anchor_num: 32
-  diffusion_num_layers: 2
-  diffusion_train_t_max: 50
-  diffusion_infer_steps: 2
-  diffusion_trunc_t: 8
-  diffusion_loss_weight: 1.0
+  diffusion_anchor_select: kmeans
+  diffusion_num_layers: 4
+  diffusion_train_t_max: 8
+  diffusion_infer_steps: 1
+  diffusion_trunc_t: 0
+  diffusion_aux_loss_weight: 0.1
+  diffusion_reg_weight: 1.0
+  diffusion_cls_weight: 0.0
+  diffusion_min_weight: 0.25
+  diffusion_smooth_weight: 0.01
+  diffusion_use_query_embedding: True
 
 checkpoint_path: ''
 lr: 1e-4
