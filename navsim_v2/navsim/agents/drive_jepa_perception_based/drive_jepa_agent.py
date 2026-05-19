@@ -204,7 +204,26 @@ class DriveJEPAAgent(AbstractAgent):
         inter_loss = -dist.amin(1).amin(1).mean()
 
         return inter_loss
-        
+
+    @staticmethod
+    def _imitation_soft_label(proposals, target_trajectory):
+        """Build a softmax soft-label over proposals from negative L2 distance to GT.
+
+        proposals: [B, P, T, D] -- candidate trajectories.
+        target_trajectory: [B, T, D] -- ground-truth (expert) trajectory.
+        Returns: [B, P] non-negative softmax weights summing to 1 per batch.
+        """
+        # L2 over (T, D), summed (not meaned) so that the softmax temperature is
+        # comparable across configs irrespective of trajectory length.
+        l2 = torch.linalg.norm(proposals - target_trajectory[:, None], dim=-1).sum(-1)  # [B, P]
+        return (-l2).softmax(dim=-1)
+
+    @staticmethod
+    def imitation_ce_loss(logits, soft_label):
+        """Cross-entropy of `logits` (any [B, P] real tensor) against a soft label."""
+        log_probs = F.log_softmax(logits, dim=-1)
+        return -(soft_label * log_probs).sum(-1).mean()
+
     def trajectory_loss_topk(self, proposals, proposal_list, target_trajectory, config, final_scores): 
         with torch.no_grad():
             # Select top-k proposals per batch element based on final_scores
@@ -345,6 +364,39 @@ class DriveJEPAAgent(AbstractAgent):
         # target (frame t2) is only available via the target builder, i.e. on training data.
         pred_aux_loss = self._predictor_aux_loss(features, targets, pred)
 
+        # ---- A: Trajectory imitation CE on the final-stage scorer's imi head ----
+        imi_weight = getattr(config, "trajectory_imi_weight", 0.0)
+        imi_loss = proposals.sum() * 0.0
+        stage_imi_loss = proposals.sum() * 0.0
+        if imi_weight > 0:
+            imi_logit = pred.get("imi_logit", None)
+            if imi_logit is not None:
+                soft_label_final = self._imitation_soft_label(
+                    proposals.detach(), target_trajectory.detach()
+                )
+                imi_loss = self.imitation_ce_loss(imi_logit, soft_label_final)
+
+            # ---- D: Per-stage imitation CE on top-k stage scorers ----
+            stage_logits = pred.get("stage_logits", []) or []
+            stage_proposals_list = pred.get("proposal_list", []) or []
+            stage_terms = []
+            for i, logits_i in enumerate(stage_logits):
+                if logits_i is None:  # final-stage placeholder
+                    continue
+                if i >= len(stage_proposals_list):
+                    continue
+                props_i = stage_proposals_list[i]
+                # logits_i: [B, P_i] supervises ranking of the pre-gather P_i
+                # proposals against the GT trajectory via softmax cross-entropy.
+                if logits_i.shape[-1] != props_i.shape[1]:
+                    continue
+                sl = self._imitation_soft_label(
+                    props_i.detach(), target_trajectory.detach()
+                )
+                stage_terms.append(self.imitation_ce_loss(logits_i, sl))
+            if stage_terms:
+                stage_imi_loss = torch.stack(stage_terms).mean()
+
         loss = (
             config.trajectory_weight * trajectory_loss
             + config.sub_score_weight * sub_score_loss
@@ -356,6 +408,8 @@ class DriveJEPAAgent(AbstractAgent):
             + config.agent_box_weight * agent_box_loss
             + config.bev_semantic_weight * bev_semantic_loss
             + config.pred_aux_weight * pred_aux_loss
+            + imi_weight * imi_loss
+            + imi_weight * stage_imi_loss
         )
 
         pdm_score = pred["pdm_score"].detach()
@@ -372,6 +426,8 @@ class DriveJEPAAgent(AbstractAgent):
             "pred_l1_loss": pred_l1_loss,
             "pred_area_loss": pred_area_loss,
             "pred_aux_loss": pred_aux_loss,
+            "imi_loss": imi_loss,
+            "stage_imi_loss": stage_imi_loss,
             "inter_loss0": inter_loss0,
             "inter_loss": inter_loss,
             "min_loss0": min_loss0,

@@ -21,6 +21,20 @@ config:
   action_dim: 11
   use_predictor_features: True
   use_scorer_future: True
+  use_future_proposal_adapter: True
+  future_adapter_every_stage: True
+  future_adapter_use_delta: True
+  future_adapter_dropout: 0.0
+
+  # ---- A: Multi-expert scorer + imitation CE ----
+  use_multi_expert_scorer: True
+  use_log_space_pdm: False           # keep sigmoid(final) for argmax until ablation
+  trajectory_imi_weight: 0.1
+  sub_score_weight: 1                # multi-expert heads benefit from sub-score supervision
+
+  # ---- D: Top-k cascade refinement ----
+  use_topk_refine: True
+  topk_schedule: [32, 16, 8, 8]      # length must == ref_num (default 4)
 
 checkpoint_path: ''
 lr: 1e-4

@@ -1,4 +1,5 @@
-from typing import Dict, Optional
+import copy
+from typing import Dict, List, Optional
 
 import numpy as np
 import torch
@@ -15,6 +16,7 @@ from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_comfort_metrics 
     ego_is_two_frame_extended_comfort,
 )
 from .bevformer.simple_image_encoder import ImgEncoder
+from .bevformer.transformer_decoder import MLP
 from .drive_jepa_config import DriveJEPAConfig
 from .score_module.scorer import Scorer
 from .traj_refiner import Traj_refiner
@@ -36,6 +38,69 @@ class FutureCrossAttention(nn.Module):
         return self.norm(bev_feature + self.dropout(attn_out))
 
 
+class TrajectoryFutureAdapter(nn.Module):
+    """Proposal-conditioned adapter from future latent tokens to proposal tokens.
+
+    Each candidate trajectory builds its own query, attends to history/future
+    latent tokens, and writes a gated residual back to all pose tokens of that
+    proposal. Applying this inside the refinement loop lets future latent improve
+    the next-stage proposal generation instead of only rescoring final proposals.
+    """
+
+    def __init__(self, config: DriveJEPAConfig):
+        super().__init__()
+        d_model = config.tf_d_model
+        self.num_poses = config.num_poses
+        self.use_delta = getattr(config, "future_adapter_use_delta", True)
+        self.traj_encoder = MLP(config.num_poses * 3, config.tf_d_ffn, d_model)
+        self.query_norm = nn.LayerNorm(d_model)
+        self.memory_norm = nn.LayerNorm(d_model)
+        self.cross_attn = nn.MultiheadAttention(
+            d_model,
+            config.tf_num_head,
+            dropout=getattr(config, "future_adapter_dropout", config.tf_dropout),
+            batch_first=True,
+        )
+        self.gate = nn.Sequential(
+            nn.Linear(3 * d_model, config.tf_d_ffn),
+            nn.ReLU(inplace=True),
+            nn.Linear(config.tf_d_ffn, 1),
+        )
+        self.dropout = nn.Dropout(getattr(config, "future_adapter_dropout", config.tf_dropout))
+        self.adapter_scale = nn.Parameter(torch.tensor(1e-3))
+
+    def forward(
+        self,
+        bev_feature: torch.Tensor,
+        proposals: torch.Tensor,
+        hist_feature: Optional[torch.Tensor],
+        future_feature: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        if future_feature is None:
+            return bev_feature
+
+        B, P, T, _ = proposals.shape
+        D = bev_feature.shape[-1]
+        proposal_tokens = bev_feature.reshape(B, P, T, D)
+        proposal_feature = proposal_tokens.amax(dim=2)
+        traj_feature = self.traj_encoder(proposals.reshape(B, P, -1))
+        query = self.query_norm(proposal_feature + traj_feature)
+
+        memory_parts = []
+        if hist_feature is not None:
+            memory_parts.append(hist_feature)
+        memory_parts.append(future_feature)
+        if self.use_delta and hist_feature is not None and hist_feature.shape[1] == future_feature.shape[1]:
+            memory_parts.append(future_feature - hist_feature)
+        memory = self.memory_norm(torch.cat(memory_parts, dim=1))
+
+        future_context, _ = self.cross_attn(query=query, key=memory, value=memory)
+        gate = torch.sigmoid(self.gate(torch.cat([proposal_feature, traj_feature, future_context], dim=-1)))
+        proposal_update = self.adapter_scale * gate * self.dropout(future_context)
+        token_update = proposal_update[:, :, None, :].expand(-1, -1, T, -1).reshape(B, P * T, D)
+        return bev_feature + token_update
+
+
 class DriveJEPAModel(nn.Module):
     def __init__(self, config: DriveJEPAConfig):
         super().__init__()
@@ -47,8 +112,41 @@ class DriveJEPAModel(nn.Module):
         self.hist_encoding = nn.Linear(11, config.tf_d_model)
         self.init_feature = nn.Embedding(self.poses_num * config.proposal_num, config.tf_d_model)
 
-        shared_refiner = Traj_refiner(config)
-        self._trajectory_head = nn.ModuleList([shared_refiner for _ in range(config.ref_num)])
+        # ---- D: Top-k cascade refinement ----
+        # When `use_topk_refine` is enabled we instantiate one *independent*
+        # `Traj_refiner` per stage with a decreasing proposal count, plus a
+        # per-stage scoring MLP used to pick which proposals advance to the
+        # next stage. When disabled, behavior is identical to the legacy
+        # weight-shared refiner.
+        self._use_topk_refine = getattr(config, "use_topk_refine", False)
+        if self._use_topk_refine:
+            schedule = list(config.topk_schedule)[: config.ref_num]
+            assert len(schedule) == config.ref_num, (
+                f"topk_schedule length ({len(schedule)}) must be >= ref_num ({config.ref_num})"
+            )
+            assert schedule[0] == config.proposal_num, (
+                f"topk_schedule[0]={schedule[0]} must equal proposal_num={config.proposal_num}"
+            )
+            assert all(schedule[i + 1] <= schedule[i] for i in range(len(schedule) - 1)), (
+                f"topk_schedule must be non-increasing, got {schedule}"
+            )
+            self._topk_schedule: List[int] = schedule
+            refiners = []
+            for p_count in schedule:
+                stage_cfg = copy.copy(config)
+                stage_cfg.proposal_num = p_count
+                refiners.append(Traj_refiner(stage_cfg))
+            self._trajectory_head = nn.ModuleList(refiners)
+            # One lightweight scorer MLP per *intermediate* stage; supervised
+            # by an imitation cross-entropy in the agent's pad_loss.
+            self._stage_score_head = nn.ModuleList(
+                [MLP(config.tf_d_model, config.tf_d_ffn, 1) for _ in range(config.ref_num - 1)]
+            )
+        else:
+            self._topk_schedule = [config.proposal_num] * config.ref_num
+            shared_refiner = Traj_refiner(config)
+            self._trajectory_head = nn.ModuleList([shared_refiner for _ in range(config.ref_num)])
+            self._stage_score_head = None
 
         self.scorer = Scorer(config)
         self._simulator = PDMSimulator(proposal_sampling)
@@ -58,6 +156,8 @@ class DriveJEPAModel(nn.Module):
             self.future_cross_attn = FutureCrossAttention(
                 d_model=config.tf_d_model, num_heads=config.tf_num_head, dropout=config.tf_dropout
             )
+            if getattr(config, "use_future_proposal_adapter", False):
+                self.future_proposal_adapter = TrajectoryFutureAdapter(config)
 
         self.transform = self.make_transform()
 
@@ -112,23 +212,67 @@ class DriveJEPAModel(nn.Module):
 
         # --- Action-conditioned predictor: predict next-tubelet latent ---
         z_pred = None
+        hist_feat_for_planning = None
         future_feat_for_planning = None
         if self._config.use_predictor and hasattr(self._backbone, 'predictor'):
             z_curr = self._backbone._last_raw_tokens  # [B, tokens_per_slot, 1024]
             z_pred = self._predict_future_tokens(z_curr, features["ego_status"])
             if self._config.use_predictor_features and hasattr(self._backbone, 'future_projector'):
+                hist_feat_for_planning = self._backbone.projector(z_curr)  # [B, N, embed_dims]
                 future_feat_for_planning = self._backbone.future_projector(z_pred)  # [B, N, embed_dims]
 
         ego_feature = self.hist_encoding(ego_status)[:, None]
         bev_feature = ego_feature + self.init_feature.weight[None]
 
         proposal_list = []
-        for _, refine in enumerate(self._trajectory_head):
+        stage_logits_list: List[torch.Tensor] = []  # per-stage [B, P_i] selector logits
+        num_stages = len(self._trajectory_head)
+        for stage_idx, refine in enumerate(self._trajectory_head):
             bev_feature, proposals = refine(bev_feature, image_feature)
             proposal_list.append(proposals)
 
+            if (
+                self._config.use_predictor_features
+                and getattr(self._config, "use_future_proposal_adapter", False)
+                and future_feat_for_planning is not None
+                and hasattr(self, "future_proposal_adapter")
+                and (getattr(self._config, "future_adapter_every_stage", True) or stage_idx == num_stages - 1)
+            ):
+                bev_feature = self.future_proposal_adapter(
+                    bev_feature,
+                    proposals,
+                    hist_feat_for_planning,
+                    future_feat_for_planning,
+                )
+
+            if self._use_topk_refine and stage_idx < num_stages - 1:
+                # Score current proposals and gather the top-k for the next stage.
+                B, P_i, T, _ = proposals.shape
+                D = bev_feature.shape[-1]
+                bev_grouped = bev_feature.reshape(B, P_i, T, D)
+                prop_feat = bev_grouped.amax(dim=-2)  # [B, P_i, D]
+                stage_logit = self._stage_score_head[stage_idx](prop_feat).squeeze(-1)  # [B, P_i]
+                stage_logits_list.append(stage_logit)
+
+                K = self._topk_schedule[stage_idx + 1]
+                topk_idx = stage_logit.topk(K, dim=1).indices  # [B, K]
+                # Gather BEV tokens proposal-wise: [B, P_i, T, D] -> [B, K, T, D] -> [B, K*T, D]
+                # Note: we deliberately *do not* overwrite proposal_list[i]; the
+                # pre-gather proposals are needed both by the trajectory loss
+                # (more candidates -> better diversity / closest-match signal)
+                # and by the stage-imitation CE loss in pad_loss.
+                gather_b = topk_idx[:, :, None, None].expand(-1, -1, T, D)
+                bev_feature = bev_grouped.gather(1, gather_b).reshape(B, K * T, D)
+            elif self._use_topk_refine:
+                stage_logits_list.append(None)  # placeholder for the final stage
+
         # --- Inject predicted future features into BEV via cross-attention ---
-        if self._config.use_predictor_features and future_feat_for_planning is not None and hasattr(self, 'future_cross_attn'):
+        if (
+            self._config.use_predictor_features
+            and not getattr(self._config, "use_future_proposal_adapter", False)
+            and future_feat_for_planning is not None
+            and hasattr(self, 'future_cross_attn')
+        ):
             bev_feature = self.future_cross_attn(bev_feature, future_feat_for_planning)
 
         proposals = proposal_list[-1]
@@ -136,7 +280,16 @@ class DriveJEPAModel(nn.Module):
         # Future-aware scoring
         future_feat_for_scorer = future_feat_for_planning if self._config.use_scorer_future else None
 
-        pred_logit, pred_agents_states, pred_area_logit, bev_semantic_map, agent_states, agent_labels = self.scorer(
+        (
+            pred_logit,
+            pred_agents_states,
+            pred_area_logit,
+            bev_semantic_map,
+            agent_states,
+            agent_labels,
+            imi_logit,
+            combined_log_score,
+        ) = self.scorer(
             proposals, bev_feature, future_features=future_feat_for_scorer
         )
 
@@ -150,8 +303,23 @@ class DriveJEPAModel(nn.Module):
         output["agent_states"] = agent_states
         output["agent_labels"] = agent_labels
         output["z_pred"] = z_pred  # raw 1024-dim predicted tokens (None if predictor disabled)
+        output["imi_logit"] = imi_logit  # [B, P_last] or None
+        output["combined_log_score"] = combined_log_score  # [B, P_last] or None
+        output["stage_logits"] = stage_logits_list  # list of [B, P_i] for i < num_stages-1
 
-        pdm_score = torch.sigmoid(pred_logit)[:, :, -1]
+        # Final per-proposal pdm score for trajectory selection. When the
+        # multi-expert scorer is enabled with log-space aggregation, prefer
+        # the gtrs-style combined score over the raw `final` head sigmoid.
+        if (
+            getattr(self._config, "use_log_space_pdm", False)
+            and combined_log_score is not None
+        ):
+            # combined_log_score is already log-space (monotonic with quality);
+            # softmax across proposals gives a probability-like ranking and
+            # is bounded for downstream calibration math.
+            pdm_score = combined_log_score.softmax(dim=-1)
+        else:
+            pdm_score = torch.sigmoid(pred_logit)[:, :, -1]
 
         if 'past_ego_simulated_states' in features and features['past_ego_simulated_states'] is not None:
             pdm_score = self.calibrate_score(features, proposals, pdm_score)

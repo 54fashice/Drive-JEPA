@@ -24,12 +24,21 @@ class FutureAwareScorer(nn.Module):
         return self.norm(proposal_feature + self.dropout(attn_out))
 
 
+# Ordering of the 6 score logits returned by the scorer. Must remain aligned
+# with `target_scores[..., -6:]` produced by compute_navsim_score.after_score_proposals,
+# whose 9-dim layout is:
+#   [nac, dac, tlc, ddc, progress, ttc, lk, comfort, final]
+# i.e. the last 6 are: ddc, progress, ttc, lk, comfort, final.
+SCORER_METRIC_NAMES = ("ddc", "progress", "ttc", "lk", "comfort", "final")
+
+
 class Scorer(nn.Module):
     def __init__(self, config: DriveJEPAConfig):
         super().__init__()
 
         self.proposal_num = config.proposal_num
         self.score_num = 6
+        self.metric_names = SCORER_METRIC_NAMES
 
         self.use_scorer_future = getattr(config, "use_scorer_future", False)
         if self.use_scorer_future:
@@ -37,7 +46,26 @@ class Scorer(nn.Module):
                 d_model=config.tf_d_model, num_heads=config.tf_num_head, dropout=config.tf_dropout
             )
 
-        self.pred_score = MLP(config.tf_d_model, config.tf_d_ffn, self.score_num)
+        # ---- A: Multi-expert scoring heads ----
+        self.use_multi_expert_scorer = getattr(config, "use_multi_expert_scorer", False)
+        self.use_log_space_pdm = getattr(config, "use_log_space_pdm", False)
+        self.use_imi_head = getattr(config, "trajectory_imi_weight", 0.0) > 0.0
+
+        if self.use_multi_expert_scorer:
+            # One independent MLP head per sub-metric (incl. final). Each: [B, P, 1].
+            self.metric_heads = nn.ModuleDict({
+                name: MLP(config.tf_d_model, config.tf_d_ffn, 1) for name in self.metric_names
+            })
+            self.pred_score = None  # not used in multi-expert mode
+        else:
+            self.pred_score = MLP(config.tf_d_model, config.tf_d_ffn, self.score_num)
+            self.metric_heads = None
+
+        # Imitation head: a single logit per proposal for trajectory imitation CE.
+        if self.use_imi_head:
+            self.imi_head = MLP(config.tf_d_model, config.tf_d_ffn, 1)
+        else:
+            self.imi_head = None
 
         self.agent_pred = config.agent_pred
 
@@ -58,6 +86,30 @@ class Scorer(nn.Module):
         if config.bev_map:
             self.map_head = MapHead(config)
 
+    @staticmethod
+    def combine_sub_scores_log_space(sub_logits: dict) -> torch.Tensor:
+        """gtrs-style log-space weighted aggregation of sub-score logits.
+
+        sub_logits: dict[name -> [B, P]] containing at least the 5 sub-metric
+            heads. `final` if present is ignored (we *reconstruct* the final
+            score from sub-scores; this is what makes the model EPDMS-aligned).
+        Returns:
+            combined: [B, P] log-space aggregated score (still a logit-like
+                quantity in the sense that larger = better; not bounded to [0,1]).
+        """
+        # Weights mirror gtrs HydraTrajHead aggregation, restricted to the
+        # sub-scores we actually predict here. NAC/DAC/TLC are not in the
+        # 6-head set; their effect is implicit via the `final` head's BCE
+        # supervision and via `ddc` (driving direction compliance).
+        eps = 1e-6
+        ddc = sub_logits["ddc"].sigmoid().clamp_min(eps)
+        prog = sub_logits["progress"].sigmoid().clamp_min(eps)
+        ttc = sub_logits["ttc"].sigmoid().clamp_min(eps)
+        lk = sub_logits["lk"].sigmoid().clamp_min(eps)
+        comf = sub_logits["comfort"].sigmoid().clamp_min(eps)
+        weighted = (5.0 * prog + 5.0 * ttc + 2.0 * lk + 1.0 * comf).clamp_min(eps)
+        return 0.3 * ddc.log() + 6.0 * weighted.log()
+
     def forward(self, proposals, bev_feature, future_features=None):
         batch_size = len(proposals)
         p_size = proposals.shape[1]
@@ -69,7 +121,22 @@ class Scorer(nn.Module):
         if self.use_scorer_future and future_features is not None:
             proposal_feature = self.future_scorer_attn(proposal_feature, future_features)
 
-        pred_logit = self.pred_score(proposal_feature).reshape(batch_size, -1, self.score_num)
+        if self.use_multi_expert_scorer:
+            sub_logits = {
+                name: self.metric_heads[name](proposal_feature).squeeze(-1)  # [B, P]
+                for name in self.metric_names
+            }
+            # Stack in canonical order so downstream BCE loss against
+            # target_scores[..., -6:] still works untouched.
+            pred_logit = torch.stack([sub_logits[n] for n in self.metric_names], dim=-1)
+            combined_log_score = self.combine_sub_scores_log_space(sub_logits)
+        else:
+            pred_logit = self.pred_score(proposal_feature).reshape(batch_size, -1, self.score_num)
+            combined_log_score = None
+
+        imi_logit = None
+        if self.imi_head is not None:
+            imi_logit = self.imi_head(proposal_feature).squeeze(-1)  # [B, P]
 
         pred_agents_states = pred_area_logit = bev_semantic_map = agent_states = agent_labels = None
 
@@ -95,4 +162,6 @@ class Scorer(nn.Module):
             bev_semantic_map,
             agent_states,
             agent_labels,
+            imi_logit,
+            combined_log_score,
         )

@@ -77,6 +77,35 @@ class DriveJEPAConfig:
     use_predictor_features: bool = False  # inject predictor's predicted future tokens into BEV cross-attention
     use_scorer_future: bool = False  # scorer attends to future tokens before scoring proposals
 
+    # Trajectory-conditioned future latent adapter. This injects predicted
+    # future latent into every refinement stage so future information can shape
+    # proposal generation, not only final scoring.
+    use_future_proposal_adapter: bool = False
+    future_adapter_every_stage: bool = True
+    future_adapter_use_delta: bool = True
+    future_adapter_dropout: float = 0.0
+
+    # ---- A: Multi-expert scorer (gtrs-style) ----
+    # Replace the single 6-way MLP head in Scorer with 6 independent metric heads
+    # plus an extra imitation (imi) head used for trajectory-imitation cross-entropy.
+    # When False, behavior is identical to the original single-MLP scorer.
+    use_multi_expert_scorer: bool = False
+    # When True, the trajectory pick & pdm_score returned by the model are derived
+    # from a gtrs-style log-space weighted aggregation of the 6 sub-score logits,
+    # instead of sigmoid(pred_logit[..., -1]). Requires use_multi_expert_scorer=True.
+    use_log_space_pdm: bool = False
+    # Weight for trajectory imitation cross-entropy on the imi head (and per-stage
+    # selectors when use_topk_refine=True). 0.0 disables the loss.
+    trajectory_imi_weight: float = 0.0
+
+    # ---- D: Top-k cascade refinement (gtrs-style coarse-to-fine) ----
+    # When True, refiners are *not* weight-shared and each stage operates on a
+    # decreasing number of proposals selected by a per-stage scorer.
+    use_topk_refine: bool = False
+    # Number of proposals kept at each refinement stage. The first entry must
+    # equal `proposal_num`. Length must be == ref_num.
+    topk_schedule: Tuple[int, ...] = (32, 16, 8, 8)
+
     #others
     trajectory_sampling: TrajectorySampling = TrajectorySampling(time_horizon=4, interval_length=0.5)
 
