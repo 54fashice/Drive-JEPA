@@ -66,6 +66,7 @@ class DriveJEPAConfig:
     # With predictor_num_frames=4, tubelet_size=2 → 2 temporal slots: context = slot 0 (t0,t1), target = slot 1 (t1,t2).
     predictor_num_frames: int = 4
     predictor_tubelet_size: int = 2
+    predictor_future_frames: int = 4  # number of future camera/ego frames cached for multi-step latent targets
 
     # Action / state condition for predictor (ego_status is 11-dim).
     action_dim: int = 11

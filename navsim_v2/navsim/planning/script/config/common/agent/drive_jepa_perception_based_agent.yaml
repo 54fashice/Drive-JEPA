@@ -18,6 +18,7 @@ config:
   target_ema_momentum: 0.996
   predictor_num_frames: 4
   predictor_tubelet_size: 2
+  predictor_future_frames: 4
   action_dim: 11
   use_predictor_features: True
   use_scorer_future: True

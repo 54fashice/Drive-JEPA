@@ -18,6 +18,9 @@ from nuplan.common.actor_state.tracked_objects_types import TrackedObjectType
 from navsim.agents.drive_jepa_perception_based.drive_jepa_config import DriveJEPAConfig
 from navsim.common.dataclasses import AgentInput, Scene, Annotations
 from navsim.common.enums import BoundingBoxIndex, LidarIndex
+from navsim.planning.simulation.planner.pdm_planner.utils.pdm_geometry_utils import (
+    convert_absolute_to_relative_se2_array,
+)
 from navsim.planning.scenario_builder.navsim_scenario_utils import tracked_object_types
 from navsim.planning.training.abstract_feature_target_builder import (
     AbstractFeatureBuilder,
@@ -136,6 +139,20 @@ class DriveJEPATargetBuilder(AbstractTargetBuilder):
     def __init__(self, config: DriveJEPAConfig):
         self._config = config
 
+    @staticmethod
+    def _camera_to_tensor(camera) -> torch.Tensor:
+        img = camera.image[28:-28]
+        img = cv2.resize(img, (512, 256))
+        return transforms.ToTensor()(img)
+
+    @staticmethod
+    def _ego_status_to_tensor(local_pose: npt.NDArray[np.float32], ego_status) -> torch.Tensor:
+        pose = torch.tensor(local_pose, dtype=torch.float32)
+        velocity = torch.tensor(ego_status.ego_velocity, dtype=torch.float32)
+        acceleration = torch.tensor(ego_status.ego_acceleration, dtype=torch.float32)
+        driving_command = torch.tensor(ego_status.driving_command, dtype=torch.float32)
+        return torch.cat([pose, velocity, acceleration, driving_command], dim=-1)
+
     def get_unique_name(self) -> str:
         """Inherited, see superclass."""
         return "pad_target"
@@ -165,21 +182,76 @@ class DriveJEPATargetBuilder(AbstractTargetBuilder):
 
         # Future-frame supervision for the action-conditioned predictor.
         # camera_feature_1 (in features) is the current frame t1 (last history frame).
-        # camera_feature_future is the first future frame t2, used only at training time
-        # to drive the target_encoder over the (t1, t2) tubelet.
+        # camera_feature_future keeps the first future frame for backward compatibility.
+        # camera_feature_future_seq stores t2..t{K+1} for multi-step sliding-window
+        # latent targets: [t1,t2], [t2,t3], ... .
         if getattr(self._config, "use_predictor", False):
-            future_tensor = torch.zeros((3, 256, 512), dtype=torch.float32)
-            has_future = torch.tensor(0, dtype=torch.uint8)
-            future_frame_idx = scene.scene_metadata.num_history_frames  # = t2
-            if future_frame_idx < len(scene.frames):
-                future_camera = scene.frames[future_frame_idx].cameras.cam_f0
-                if future_camera.image is not None:
-                    future_img = future_camera.image[28:-28]
-                    future_img = cv2.resize(future_img, (512, 256))
-                    future_tensor = transforms.ToTensor()(future_img)
-                    has_future = torch.tensor(1, dtype=torch.uint8)
-            out["camera_feature_future"] = future_tensor
-            out["has_future_frame"] = has_future
+            num_future_frames = int(getattr(self._config, "predictor_future_frames", 1))
+            current_frame_idx = scene.scene_metadata.num_history_frames - 1
+            first_future_idx = scene.scene_metadata.num_history_frames  # = t2
+
+            future_tensors: List[torch.Tensor] = []
+            future_masks: List[torch.Tensor] = []
+            future_ego_tensors: List[torch.Tensor] = []
+            future_ego_masks: List[torch.Tensor] = []
+
+            valid_ego_steps: List[int] = []
+            valid_global_poses: List[npt.NDArray[np.float64]] = []
+            for step in range(num_future_frames):
+                frame_idx = first_future_idx + step
+                if frame_idx < len(scene.frames):
+                    valid_ego_steps.append(step)
+                    valid_global_poses.append(scene.frames[frame_idx].ego_status.ego_pose)
+
+            local_future_pose_by_step: Dict[int, npt.NDArray[np.float32]] = {}
+            if valid_global_poses:
+                origin = StateSE2(*scene.frames[current_frame_idx].ego_status.ego_pose)
+                local_poses = convert_absolute_to_relative_se2_array(
+                    origin,
+                    np.array(valid_global_poses, dtype=np.float64),
+                ).astype(np.float32)
+                local_future_pose_by_step = {
+                    step: local_poses[idx] for idx, step in enumerate(valid_ego_steps)
+                }
+
+            for step in range(num_future_frames):
+                frame_idx = first_future_idx + step
+
+                future_tensor = torch.zeros((3, 256, 512), dtype=torch.float32)
+                has_future = torch.tensor(0, dtype=torch.uint8)
+                future_ego = torch.zeros((getattr(self._config, "action_dim", 11),), dtype=torch.float32)
+                has_future_ego = torch.tensor(0, dtype=torch.uint8)
+
+                if frame_idx < len(scene.frames):
+                    future_frame = scene.frames[frame_idx]
+                    future_camera = future_frame.cameras.cam_f0
+                    if future_camera.image is not None:
+                        future_tensor = self._camera_to_tensor(future_camera)
+                        has_future = torch.tensor(1, dtype=torch.uint8)
+
+                    local_pose = local_future_pose_by_step.get(step)
+                    if local_pose is not None:
+                        future_ego = self._ego_status_to_tensor(local_pose, future_frame.ego_status)
+                        has_future_ego = torch.tensor(1, dtype=torch.uint8)
+
+                future_tensors.append(future_tensor)
+                future_masks.append(has_future)
+                future_ego_tensors.append(future_ego)
+                future_ego_masks.append(has_future_ego)
+
+            camera_feature_future_seq = torch.stack(future_tensors, dim=0)
+            has_future_frame_seq = torch.stack(future_masks, dim=0)
+            future_ego_status_seq = torch.stack(future_ego_tensors, dim=0)
+            has_future_ego_status_seq = torch.stack(future_ego_masks, dim=0)
+
+            out["camera_feature_future_seq"] = camera_feature_future_seq
+            out["has_future_frame_seq"] = has_future_frame_seq
+            out["future_ego_status_seq"] = future_ego_status_seq
+            out["has_future_ego_status_seq"] = has_future_ego_status_seq
+
+            # Backward-compatible single-step keys used by the current training loss.
+            out["camera_feature_future"] = camera_feature_future_seq[0]
+            out["has_future_frame"] = has_future_frame_seq[0]
 
         return out
 
