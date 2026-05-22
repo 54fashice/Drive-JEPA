@@ -67,6 +67,13 @@ class DriveJEPAConfig:
     predictor_num_frames: int = 4
     predictor_tubelet_size: int = 2
     predictor_future_frames: int = 4  # number of future camera/ego frames cached for multi-step latent targets
+    use_multi_step_predictor: bool = False
+    use_ego_rollout_head: bool = True
+    ego_rollout_history_frames: int = 2
+    ego_rollout_loss_weight: float = 0.1
+    predictor_step_weight_decay: float = 0.1
+    predictor_future_token_stride: int = 4  # stride used only when sending future tokens to planner/scorer
+    predictor_use_step_embedding: bool = True
 
     # Action / state condition for predictor (ego_status is 11-dim).
     action_dim: int = 11

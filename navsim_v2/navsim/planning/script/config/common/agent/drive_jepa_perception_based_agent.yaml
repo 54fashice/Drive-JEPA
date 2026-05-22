@@ -19,6 +19,13 @@ config:
   predictor_num_frames: 4
   predictor_tubelet_size: 2
   predictor_future_frames: 4
+  use_multi_step_predictor: True
+  use_ego_rollout_head: True
+  ego_rollout_history_frames: 2
+  ego_rollout_loss_weight: 0.1
+  predictor_step_weight_decay: 0.1
+  predictor_future_token_stride: 4
+  predictor_use_step_embedding: True
   action_dim: 11
   use_predictor_features: True
   use_scorer_future: True

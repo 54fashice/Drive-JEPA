@@ -89,14 +89,18 @@ class DriveJEPAAgent(AbstractAgent):
                 state_dict: Dict[str, Any] = torch.load(self._checkpoint_path, map_location=torch.device("cpu"))[
                     "state_dict"
                 ]
-            self.load_state_dict({k.replace("agent._pad_model", "_pad_model"): v for k, v in state_dict.items()})
+            msg = self.load_state_dict(
+                {k.replace("agent._pad_model", "_pad_model"): v for k, v in state_dict.items()},
+                strict=False,
+            )
+            print(f"[DriveJEPA] Loaded checkpoint with missing/unexpected keys: {msg}")
 
     def get_sensor_config(self):
         """Inherited, see superclass."""
-        # cam_f0 indices 2,3 are t0,t1 (history). When the action-conditioned predictor
-        # is on, also load frame 4 (= num_history_frames, the first future frame t2)
-        # so the target encoder can be supervised on (t1, t2) during training.
-        cam_f0_iters = [2, 3, 4] if getattr(self._config, "use_predictor", False) else [2, 3]
+        # cam_f0 indices 2,3 are t0,t1 (history). When the predictor is on, also
+        # load t2..t{K+1} so multi-step target caching can build [t1,t2], [t2,t3], ... .
+        future_frames = int(getattr(self._config, "predictor_future_frames", 1))
+        cam_f0_iters = [2, 3] + list(range(4, 4 + future_frames)) if getattr(self._config, "use_predictor", False) else [2, 3]
         return SensorConfig(
             cam_f0=cam_f0_iters,
             cam_l0=[3],
@@ -344,6 +348,7 @@ class DriveJEPAAgent(AbstractAgent):
         # Always computed inside compute_loss (not in forward) because the supervision
         # target (frame t2) is only available via the target builder, i.e. on training data.
         pred_aux_loss = self._predictor_aux_loss(features, targets, pred)
+        ego_rollout_loss = self._ego_rollout_aux_loss(targets, pred)
 
         loss = (
             config.trajectory_weight * trajectory_loss
@@ -356,6 +361,7 @@ class DriveJEPAAgent(AbstractAgent):
             + config.agent_box_weight * agent_box_loss
             + config.bev_semantic_weight * bev_semantic_loss
             + config.pred_aux_weight * pred_aux_loss
+            + getattr(config, "ego_rollout_loss_weight", 0.0) * ego_rollout_loss
         )
 
         pdm_score = pred["pdm_score"].detach()
@@ -372,6 +378,7 @@ class DriveJEPAAgent(AbstractAgent):
             "pred_l1_loss": pred_l1_loss,
             "pred_area_loss": pred_area_loss,
             "pred_aux_loss": pred_aux_loss,
+            "ego_rollout_loss": ego_rollout_loss,
             "inter_loss0": inter_loss0,
             "inter_loss": inter_loss,
             "min_loss0": min_loss0,
@@ -388,19 +395,33 @@ class DriveJEPAAgent(AbstractAgent):
         targets: Dict[str, torch.Tensor],
         pred: Dict[str, torch.Tensor],
     ) -> torch.Tensor:
-        """Compute the action-conditioned future-prediction L1 loss.
-
-        Returns 0 if the predictor is disabled or supervision is missing. The
-        EMA target encoder update is intentionally *not* done here; it is run
-        after optimizer.step() by AgentLightningModule.optimizer_step().
-        """
+        """Compute single-step or multi-step predictor latent loss."""
         if not self._config.use_predictor:
             return 0
-        z_pred = pred.get("z_pred", None)
-        cam_future = targets.get("camera_feature_future", None)
+
         cam_prev = features.get("camera_feature_2", None)
         cam_now = features.get("camera_feature_1", None)
-        if z_pred is None or cam_future is None or cam_prev is None or cam_now is None:
+        if cam_prev is None or cam_now is None:
+            return 0
+
+        if (
+            getattr(self._config, "use_multi_step_predictor", False)
+            and pred.get("z_pred_seq", None) is not None
+            and targets.get("camera_feature_future_seq", None) is not None
+        ):
+            z_target_seq = self._pad_model.compute_target_features_sequence(
+                cam_prev, cam_now, targets["camera_feature_future_seq"]
+            )
+            valid_mask = targets.get("has_future_frame_seq", None)
+            if valid_mask is not None:
+                valid_mask = valid_mask.to(pred["z_pred_seq"].device).bool()
+            return self._pad_model.predictor_sequence_loss(
+                pred["z_pred_seq"], z_target_seq, valid_mask=valid_mask
+            )
+
+        z_pred = pred.get("z_pred", None)
+        cam_future = targets.get("camera_feature_future", None)
+        if z_pred is None or cam_future is None:
             return 0
 
         # has_future_frame mask: 1 = real t2 image stored, 0 = zero-fill placeholder.
@@ -413,6 +434,21 @@ class DriveJEPAAgent(AbstractAgent):
 
         z_target = self._pad_model.compute_target_features(cam_prev, cam_now, cam_future)
         return self._pad_model.predictor_loss(z_pred, z_target, valid_mask=valid_mask)
+
+    def _ego_rollout_aux_loss(
+        self,
+        targets: Dict[str, torch.Tensor],
+        pred: Dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        """Supervise the causal ego rollout head against cached future ego states."""
+        pred_ego = pred.get("pred_future_ego_status_seq", None)
+        target_ego = targets.get("future_ego_status_seq", None)
+        if pred_ego is None or target_ego is None:
+            return 0
+        valid_mask = targets.get("has_future_ego_status_seq", targets.get("has_future_frame_seq", None))
+        if valid_mask is not None:
+            valid_mask = valid_mask.to(pred_ego.device).bool()
+        return self._pad_model.ego_rollout_loss(pred_ego, target_ego, valid_mask=valid_mask)
 
     @torch.no_grad()
     def update_target_encoder_ema(self) -> None:
