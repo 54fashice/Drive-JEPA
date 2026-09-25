@@ -227,9 +227,20 @@ class VisionTransformerPredictor(nn.Module):
         # Fwd prop
         for i, blk in enumerate(self.predictor_blocks):
             if self.use_activation_checkpointing:
-                x = torch.utils.checkpoint.checkpoint(blk, x, masks, None, use_reentrant=False)
+                x = torch.utils.checkpoint.checkpoint(
+                    blk, x, masks, None,
+                    T=self.grid_depth,
+                    H_patches=self.grid_height,
+                    W_patches=self.grid_width,
+                    use_reentrant=False,
+                )
             else:
-                x = blk(x, mask=masks, attn_mask=None)
+                x = blk(
+                    x, mask=masks, attn_mask=None,
+                    T=self.grid_depth,
+                    H_patches=self.grid_height,
+                    W_patches=self.grid_width,
+                )
         x = self.predictor_norm(x)
 
         if has_cls:

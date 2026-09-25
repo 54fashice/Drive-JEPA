@@ -69,9 +69,9 @@ class DriveJEPAModel(nn.Module):
         return transforms.Compose([normalize])
 
     def _predict_future_tokens(self, z_curr: torch.Tensor, ego_status: torch.Tensor) -> torch.Tensor:
-        """Run the action-conditioned predictor: context = encoder tokens for (t0,t1),
-        target = tokens at the next tubelet (t1,t2). Conditioning comes from the observed
-        ego_status delta s_t1 - s_t0 (last observed action) plus the current state s_t1.
+        """Predict (t1,t2) tokens from (t0,t1) tokens and observed ego endpoints.
+
+        The condition MLP encodes [s_t0, s_t1]; it does not predict future ego states.
 
         z_curr: [B, tokens_per_slot, 1024]
         ego_status: [B, T_hist, 11] — T_hist >= 2; last two rows are t0 and t1.
@@ -81,16 +81,10 @@ class DriveJEPAModel(nn.Module):
         backbone = self._backbone
         B = z_curr.shape[0]
 
-        # action = s_t1 - s_t0, state = s_t1; both [B, 11]
         s_t0 = ego_status[:, -2]
         s_t1 = ego_status[:, -1]
-        action = s_t1 - s_t0
-        state = s_t1
-
-        # Project to 1024-dim and broadcast-add to encoder tokens.
-        action_emb = backbone.action_proj(action).unsqueeze(1)  # [B, 1, 1024]
-        state_emb = backbone.state_proj(state).unsqueeze(1)     # [B, 1, 1024]
-        z_ctx = z_curr + action_emb + state_emb
+        condition = backbone.ego_condition_mlp(torch.cat([s_t0, s_t1], dim=-1))
+        z_ctx = z_curr + condition.unsqueeze(1)
 
         masks_ctx, masks_tgt = backbone.build_predictor_masks(B, z_curr.device)
         # vit_predictor returns target tokens in the input embed_dim (1024).

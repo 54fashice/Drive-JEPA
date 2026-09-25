@@ -1,12 +1,13 @@
-"""GPU forward + backward test for the action-conditioned future-prediction predictor.
+"""GPU forward + backward test for the ego-conditioned future predictor.
 
 What we verify:
   1. The model instantiates and the predictor + EMA target encoder load pretrained weights.
   2. forward() returns z_pred with shape [B, tokens_per_slot, 1024] (raw 1024-dim predictor output).
   3. The L1 latent prediction loss vs (t1, t2) target encoder is finite and gives non-zero
-     gradients to the online encoder, predictor, action/state projections, and future_projector.
+     gradients to the online encoder, predictor, and ego condition MLP.
   4. The target encoder receives NO gradients (it's EMA-updated, not trained).
   5. EMA update changes target_encoder weights when online encoder has drifted.
+  6. Scoring gradients reach both future-attention modules and the predictor.
 """
 import os
 import sys
@@ -32,7 +33,23 @@ config.use_predictor_features = True
 config.use_scorer_future = True
 
 print("Creating model ...")
+torch.manual_seed(0)
 model = DriveJEPAModel(config)
+checkpoint = torch.load(
+    os.path.join(os.environ["NAVSIM_EXP_ROOT"], "Drive-JEPA-cache", "vitl_merge_3dataset_e50.pt"),
+    map_location="cpu", mmap=True, weights_only=False,
+)
+predictor_weights = {
+    k.replace("module.", "").replace("backbone.", ""): v
+    for k, v in checkpoint["predictor"].items()
+}
+print("Strict pretrained predictor load:", model._backbone.predictor.load_state_dict(predictor_weights, strict=True))
+del predictor_weights, checkpoint
+assert isinstance(model._backbone.ego_condition_mlp[1], torch.nn.GELU)
+assert model._backbone.ego_condition_mlp[0].in_features == 22
+assert model._backbone.ego_condition_mlp[-1].out_features == 1024
+assert not hasattr(model._backbone, "action_proj")
+assert not hasattr(model._backbone, "state_proj")
 model = model.to(device)
 model.train()
 
@@ -106,18 +123,31 @@ def _grad_norm(params):
 
 pred_grad = _grad_norm(model._backbone.predictor.parameters())
 enc_grad = _grad_norm(model._backbone.img_backbone.parameters())
-action_proj_grad = _grad_norm(model._backbone.action_proj.parameters())
-state_proj_grad = _grad_norm(model._backbone.state_proj.parameters())
+condition_grad = _grad_norm(model._backbone.ego_condition_mlp.parameters())
 future_proj_grad = _grad_norm(model._backbone.future_projector.parameters())
 print("predictor grad norm:   %.6f (expected > 0)" % pred_grad)
 print("online enc grad norm:  %.6f (expected > 0)" % enc_grad)
-print("action_proj grad norm: %.6f (expected > 0)" % action_proj_grad)
-print("state_proj grad norm:  %.6f (expected > 0)" % state_proj_grad)
+print("ego condition MLP grad norm: %.6f (expected > 0)" % condition_grad)
 print("future_projector grad: %.6f (note: only gets grads via BEV/scorer path)" % future_proj_grad)
 assert pred_grad > 0, "predictor must receive gradients"
 assert enc_grad > 0, "online encoder must receive gradients (predictor backward propagates through it)"
-assert action_proj_grad > 0, "action_proj must receive gradients"
-assert state_proj_grad > 0, "state_proj must receive gradients"
+assert condition_grad > 0, "ego_condition_mlp must receive gradients"
+
+print("\nBackward on scorer output to verify both future-fusion paths ...")
+model.zero_grad(set_to_none=True)
+scoring_loss = output["pred_logit"].float().square().mean()
+assert torch.isfinite(scoring_loss)
+scoring_loss.backward()
+for name, module in (
+    ("predictor", model._backbone.predictor),
+    ("ego_condition_mlp", model._backbone.ego_condition_mlp),
+    ("future_projector", model._backbone.future_projector),
+    ("future_cross_attn", model.future_cross_attn),
+    ("future_scorer_attn", model.scorer.future_scorer_attn),
+):
+    grad = _grad_norm(module.parameters())
+    print("scoring -> %s grad norm: %.6f" % (name, grad))
+    assert grad > 0, "%s must receive scoring gradients" % name
 
 # Target encoder must have NO grads.
 te_has_grad = any(

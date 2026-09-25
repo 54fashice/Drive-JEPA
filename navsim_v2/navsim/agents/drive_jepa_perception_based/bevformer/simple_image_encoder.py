@@ -123,12 +123,13 @@ class ImgEncoder(nn.Module):
             _load_target_encoder_weights(self.target_encoder, ckpt)
             del ckpt
 
-            # Action / state projection: ego_status delta and current state, both 11-dim,
-            # are projected to the encoder's 1024-dim token space and broadcast-added to
-            # the context tokens before going into the predictor. This injects conditioning
-            # without changing the predictor architecture (so pretrained weights still load).
-            self.action_proj = nn.Linear(config.action_dim, 1024)
-            self.state_proj = nn.Linear(config.action_dim, 1024)
+            # Encode observed endpoints jointly; commands remain categorical inputs,
+            # not quantities to subtract. The pretrained predictor is unchanged.
+            self.ego_condition_mlp = nn.Sequential(
+                nn.Linear(2 * config.action_dim, 256),
+                nn.GELU(),
+                nn.Linear(256, 1024),
+            )
 
             logger.info(
                 "Predictor params: %d (trainable) | Target encoder params: %d (frozen / EMA)",
