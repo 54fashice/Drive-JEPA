@@ -1,0 +1,14 @@
+{
+  "official_navsim_tag": "v2.2",
+  "official_navsim_commit": "359c7f72304bfa8273e754224a213d3751bd2340",
+  "w4s_commit": "7814310e0bd65c6e21f06b81eedfec2ac9a06aa9",
+  "official_tool_sha256": {
+    "rerank.py": "2af0dfa5fc5d22a8a10f9cb0d85d7b83d6ebac46b98974710861fbb32c625bbe",
+    "simulate_candidates.py": "ade6b92148f2be297e9cdd77903568aa445bf6b7fa70eb337957be7e76717fcf",
+    "score_one_stage_shard.py": "8e61de0b784f22d0c1df1c7008ec3b7a1d644ff18be315cdfea018f1efd9d518",
+    "score_one_stage_aggregate.py": "e15d8deedf5d5064e0612e858c06ef0bd3c76ee513d9d50d56041818f1adf3cf"
+  },
+  "protocol": "one-stage navtest non-reactive; same 12146 tokens; native selection / raw lambda0 / official inertial lambda1",
+  "score_adaptation": "Our model predicts scalar total probability, so s=logsigmoid(final logit). Official lambda=1 unchanged. Native temporal calibration excluded from lambda arms. No weights tuned on navtest.",
+  "weights": "existing best checkpoints; no retraining"
+}

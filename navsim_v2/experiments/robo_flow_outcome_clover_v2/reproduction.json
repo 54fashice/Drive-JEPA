@@ -1,0 +1,24 @@
+{
+  "baseline_commit": "840530e",
+  "architecture_source": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow",
+  "training_entrypoint": "navsim_v2/scripts/training/run_robo_flow.py",
+  "training_options": {
+    "epochs": 20,
+    "batch_per_gpu": 32,
+    "gpus": 2,
+    "workers_per_gpu": 16,
+    "prefetch_factor": 1
+  },
+  "training_source_verified": "All 36 model Python files match the source frozen for the completed experiment.",
+  "evaluation_snapshot": "Exact scripts used for the reported six evaluations; absolute /workspace paths match the existing project Docker container. These are run records, not modifications to the default evaluator.",
+  "restore_evaluation": "Run restore_evaluation.py --output <NEW_DIRECTORY> --navsim-repo <official v2.2 checkout>. Then set W to that directory, source its tools/environment.sh, and run python \"$W/tools/pipeline.py\" inside the existing container. Required checkpoint/config/data paths are recorded in environment.sh.",
+  "score_protocol": "NAVSIM v2.2 one-stage navtest, non-reactive, 12146 successful scenes per arm",
+  "selection_arms": {
+    "native": "Existing temporal calibration, same model behavior as old evaluation",
+    "lam0": "Raw final-score head, no temporal calibration",
+    "lam1": "Official World4Scorer inertial reranking, lambda=1; log-sigmoid final-score adapter; replaces native calibration"
+  },
+  "test_set_tuning": false,
+  "code_validation": "9 CPU regression tests and 4 CUDA regression tests passed before commit; full six-arm evaluation completed.",
+  "weight_retention": "Both best checkpoints remain at original local paths, identified by SHA256; large checkpoints, caches, candidate pools and data are excluded from Git."
+}

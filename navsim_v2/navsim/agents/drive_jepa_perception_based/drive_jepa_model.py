@@ -37,13 +37,15 @@ class FutureCrossAttention(nn.Module):
 
 
 class DriveJEPAModel(nn.Module):
+    backbone_class = ImgEncoder
+
     def __init__(self, config: DriveJEPAConfig):
         super().__init__()
         self._config = config
         self.poses_num = config.num_poses
         self.state_size = 3
 
-        self._backbone = ImgEncoder(config)
+        self._backbone = self.backbone_class(config)
         self.hist_encoding = nn.Linear(11, config.tf_d_model)
         self.init_feature = nn.Embedding(self.poses_num * config.proposal_num, config.tf_d_model)
 

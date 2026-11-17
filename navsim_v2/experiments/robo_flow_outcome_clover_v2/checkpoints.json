@@ -1,0 +1,22 @@
+{
+  "current_best": {
+    "repository_relative_path": "exp/robo_flow/2026.11.11.outcome_clover_v2/joint/checkpoints/best_epoch=18.ckpt",
+    "bytes": 5783163362,
+    "sha256": "8ff89a5632176fe7e6dc394d414927813f556080f39ebd051e241e8ca6626483",
+    "uploaded_to_git": false
+  },
+  "rope_ego_best": {
+    "repository_relative_path": "exp/ego_rollout_experiments/predictor_scorer_rope_ego_mlp_b64_w16_pf1/2026.09.22.09.19.00/checkpoints/best_epoch=17.ckpt",
+    "bytes": 5228972513,
+    "sha256": "6e3f2459ea28d8f068794104da4a9c14def01a3e10adaf8d605661b0ddef389f",
+    "uploaded_to_git": false
+  },
+  "pretraining": {
+    "repository_relative_path": "exp/Drive-JEPA-cache/vitl_merge_3dataset_e50.pt",
+    "sha256": "4649182770ef68f84a001780c6579435345948fd80f186fa3616ab078ced668f",
+    "loaded_components": [
+      "encoder"
+    ],
+    "uploaded_to_git": false
+  }
+}

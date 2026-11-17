@@ -1,6 +1,7 @@
 from typing import Any, Optional, Tuple
 from pathlib import Path
 import logging
+import os
 
 import hydra
 from hydra.utils import instantiate
@@ -10,6 +11,7 @@ from torch.utils.data import DataLoader
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint, LearningRateMonitor
 from pytorch_lightning.loggers.wandb import WandbLogger
+from pytorch_lightning.loggers import CSVLogger
 
 from navsim.agents.abstract_agent import AbstractAgent
 from navsim.common.dataclasses import SceneFilter
@@ -162,6 +164,15 @@ def main(cfg: DictConfig) -> None:
         logger.info("Building SceneLoader")
         train_data, val_data = build_datasets(cfg, agent)
 
+    robo_flow = getattr(agent._config, 'use_robo_flow', False) if hasattr(agent, '_config') else False
+    if robo_flow:
+        train_data.tokens.sort()
+        val_data.tokens.sort()
+        agent.validate_training_tokens(train_data.tokens + val_data.tokens)
+        if int(os.environ.get('LOCAL_RANK', 0)) == 0:
+            from navsim.agents.drive_jepa_perception_based.robo_flow.audit import audit_datasets
+            audit_datasets(train_data, val_data, Path(cfg.output_dir)/'data_audit.json')
+
     print("Building Datasets")
     train_dataloader = DataLoader(train_data, **cfg.dataloader.params, shuffle=True, drop_last=True)
     print(f"Num training samples: {len(train_data)}")
@@ -188,7 +199,15 @@ def main(cfg: DictConfig) -> None:
     callbacks = agent.get_training_callbacks() + [checkpoint_cb, lr_monitor]
 
     logger.info("Building Trainer")
-    trainer = pl.Trainer(**cfg.trainer.params, logger=wandb_logger, callbacks=callbacks)
+    loggers = [wandb_logger, CSVLogger(cfg.output_dir, name='csv')] if robo_flow else wandb_logger
+    plugins = None
+    if robo_flow and cfg.trainer.params.precision == '16-mixed':
+        from pytorch_lightning.plugins.precision import MixedPrecision
+        plugins = [MixedPrecision('16-mixed', 'cuda', scaler=torch.amp.GradScaler('cuda', init_scale=1.0))]
+    trainer_params = dict(cfg.trainer.params)
+    if plugins is not None:
+        trainer_params.pop('precision')
+    trainer = pl.Trainer(**trainer_params, logger=loggers, callbacks=callbacks, plugins=plugins)
 
     logger.info("Starting Training")
     if resume_ckpt_path:

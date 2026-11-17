@@ -1,0 +1,114 @@
+{
+  "current": {
+    "native": {
+      "n": 12146,
+      "valid": 12146,
+      "EPDMS": 91.46036089502527,
+      "csv": "/workspace/Drive-JEPA/exp/navsim_v22/2026.11.17.official_w4s/current/score_native/2026.11.17.02.51.01.csv",
+      "metrics": {
+        "no_at_fault_collisions": 97.93347604149514,
+        "drivable_area_compliance": 98.91322246006916,
+        "driving_direction_compliance": 99.67479005433889,
+        "traffic_light_compliance": 99.90120204182446,
+        "ego_progress": 93.04830188910165,
+        "time_to_collision_within_bound": 97.76057961468796,
+        "lane_keeping": 97.68648114605631,
+        "history_comfort": 98.23810307920303,
+        "two_frame_extended_comfort": 76.67330677290836,
+        "score": 91.46036089502527
+      }
+    },
+    "lam0": {
+      "n": 12146,
+      "valid": 12146,
+      "EPDMS": 88.46049231129442,
+      "csv": "/workspace/Drive-JEPA/exp/navsim_v22/2026.11.17.official_w4s/current/score_lam0/2026.11.17.03.03.38.csv",
+      "metrics": {
+        "no_at_fault_collisions": 97.90054338876996,
+        "drivable_area_compliance": 99.03671990778858,
+        "driving_direction_compliance": 99.69125638070146,
+        "traffic_light_compliance": 99.89296887864317,
+        "ego_progress": 93.47395874461901,
+        "time_to_collision_within_bound": 97.72764696196279,
+        "lane_keeping": 97.57945002469948,
+        "history_comfort": 98.24633624238433,
+        "two_frame_extended_comfort": 44.800796812749006,
+        "score": 88.46049231129442
+      }
+    },
+    "lam1": {
+      "n": 12146,
+      "valid": 12146,
+      "EPDMS": 92.04885418711984,
+      "csv": "/workspace/Drive-JEPA/exp/navsim_v22/2026.11.17.official_w4s/current/score_lam1/2026.11.17.03.09.42.csv",
+      "metrics": {
+        "no_at_fault_collisions": 97.80997859377572,
+        "drivable_area_compliance": 98.80619133871234,
+        "driving_direction_compliance": 99.67067347274823,
+        "traffic_light_compliance": 99.8682693890993,
+        "ego_progress": 93.06672009930243,
+        "time_to_collision_within_bound": 97.5712168615182,
+        "lane_keeping": 97.67824798287502,
+        "history_comfort": 98.25456940556562,
+        "two_frame_extended_comfort": 85.0996015936255,
+        "score": 92.04885418711984
+      }
+    }
+  },
+  "rope_ego": {
+    "native": {
+      "n": 12146,
+      "valid": 12146,
+      "EPDMS": 90.87921041839756,
+      "csv": "/workspace/Drive-JEPA/exp/navsim_v22/2026.11.17.official_w4s/rope_ego/score_native/2026.11.17.03.15.44.csv",
+      "metrics": {
+        "no_at_fault_collisions": 98.07755639716778,
+        "drivable_area_compliance": 98.73209287008069,
+        "driving_direction_compliance": 99.66655689115758,
+        "traffic_light_compliance": 99.90943520500576,
+        "ego_progress": 91.97765754103706,
+        "time_to_collision_within_bound": 97.48888522970526,
+        "lane_keeping": 97.68648114605631,
+        "history_comfort": 98.16400461057138,
+        "two_frame_extended_comfort": 76.33466135458168,
+        "score": 90.87921041839756
+      }
+    },
+    "lam0": {
+      "n": 12146,
+      "valid": 12146,
+      "EPDMS": 87.7674890723998,
+      "csv": "/workspace/Drive-JEPA/exp/navsim_v22/2026.11.17.official_w4s/rope_ego/score_lam0/2026.11.17.03.28.22.csv",
+      "metrics": {
+        "no_at_fault_collisions": 98.07755639716778,
+        "drivable_area_compliance": 98.78149184916845,
+        "driving_direction_compliance": 99.64185740161369,
+        "traffic_light_compliance": 99.90943520500576,
+        "ego_progress": 92.82968898585625,
+        "time_to_collision_within_bound": 97.53828420879302,
+        "lane_keeping": 97.48888522970526,
+        "history_comfort": 98.1310719578462,
+        "two_frame_extended_comfort": 42.35059760956175,
+        "score": 87.7674890723998
+      }
+    },
+    "lam1": {
+      "n": 12146,
+      "valid": 12146,
+      "EPDMS": 91.25608174640172,
+      "csv": "/workspace/Drive-JEPA/exp/navsim_v22/2026.11.17.official_w4s/rope_ego/score_lam1/2026.11.17.03.34.25.csv",
+      "metrics": {
+        "no_at_fault_collisions": 97.9911081837642,
+        "drivable_area_compliance": 98.60036225917997,
+        "driving_direction_compliance": 99.62127449366047,
+        "traffic_light_compliance": 99.85180306273669,
+        "ego_progress": 91.90895123379268,
+        "time_to_collision_within_bound": 97.30775563971677,
+        "lane_keeping": 97.62061584060596,
+        "history_comfort": 98.17223777375268,
+        "two_frame_extended_comfort": 83.79482071713149,
+        "score": 91.25608174640172
+      }
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "checkpoint_format": 2,
+  "initialization": {
+    "file": "exp/Drive-JEPA-cache/vitl_merge_3dataset_e50.pt",
+    "loaded_components": [
+      "online encoder",
+      "matching EMA target encoder"
+    ],
+    "all_other_networks": "random initialization; downstream EMA teacher starts as a copy of the fresh student"
+  },
+  "upstream": "Unchanged shared RoboJEPA two-step ego/visual rollout; state regression and command classification; separate factual two-frame targets",
+  "outcome_scorer": {
+    "module": "World4Scorer complete SharedFuturePredictor and four-layer TransformerDecoderScorer",
+    "labels": [
+      "no_at_fault_collisions",
+      "drivable_area_compliance",
+      "traffic_light_compliance",
+      "driving_direction_compliance",
+      "ego_progress",
+      "time_to_collision_within_bound",
+      "lane_keeping",
+      "history_comfort",
+      "pdm_score"
+    ],
+    "readout": "nine logits; balanced BCE for eight submetrics plus final score",
+    "memory": "384 pooled current/future tokens, shared by 32 candidate queries",
+    "realized_anchor": "one isolated executed-trajectory query; cosine loss against pooled 1-second EMA future target; no additional encoder invocation",
+    "future_label_scope": "realized image supervision only on executed query; every other path uses its own evaluator outcome"
+  },
+  "candidate_bank": {
+    "count": 16,
+    "sampling": "up to 8 scene-specific existing expert IDs plus remaining random vocabulary IDs; changes by epoch",
+    "label_resolution": "All sampled 8-pose paths are re-simulated online. Existing expert IDs guide proposal sampling only; their old scores never become labels.",
+    "inference_count": 32,
+    "simulated_training_count": 49,
+    "flow_training_targets": 17,
+    "score_balance": "equal mass for populated low/medium/high true-score strata"
+  },
+  "self_distillation": {
+    "source": "exact CLOVER Pareto selection and multi-expert coverage methods",
+    "teacher": "EMA downstream scorer and native generator only; reuse detached student scene/forecast features",
+    "ema_momentum": 0.99,
+    "warmup_epochs": 2,
+    "ramp_epochs": 2,
+    "verification": "NC/DAC/TLC >= 0.99, total score >= 0.7, EMA total-score error <= 0.15, selected-set true-score enrichment",
+    "losses": [
+      "verified expert coverage at all four refiners",
+      "verified teacher Pareto coverage",
+      "CLOVER slot-wise generator stability",
+      "teacher-selected verified flow matching targets"
+    ],
+    "adaptation": "joint training instead of CLOVER preview alternating schedule; no second visual encoder or second full flow sampling pass"
+  },
+  "parameter_counts": {
+    "trainable": 376523318,
+    "including_ema_teachers": 692403548,
+    "prior_trainable": 372163379
+  },
+  "checks": "19 unit tests and 3 real-scene B32 optimization steps passed; DDP and deployment reload in pipeline",
+  "evaluation": "20 fresh epochs, same train/val splits, best validation checkpoint -> full 12146-scene navtest; no separate safety stage",
+  "limitations": [
+    "This is a module-based composite experiment, not an exact reproduction of either paper.",
+    "No improvement is guaranteed before full validation and navtest.",
+    "Factual anchor horizon is 1 second; candidate score outcomes cover the native 4-second trajectory.",
+    "Single-scene throughput measurements exclude full data loading and DDP synchronization."
+  ]
+}

@@ -1,0 +1,146 @@
+{
+  "robo_jepa": {
+    "commit": "f93106f5f4a451fd526d51778aa8ab7c852eb824",
+    "files": {
+      "app/robo_jepa/robo_jepa/models/predictor.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/predictor.py",
+        "source_sha256": "6987c5f0579fc8a67e11b13e5a2112873c2367e04bdd249be1ab22ba367c4017",
+        "vendored_sha256": "bb61bbf426a7db2609c087ff2d4a4ce35c1b5504b073ea29360c4be7a9595699"
+      },
+      "app/robo_jepa/prop_embedding.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/prop_embedding.py",
+        "source_sha256": "4f731d1ff9abbc83fd7a462f4e57dc754732bef5e13fb68f5f5a2b36748e318b",
+        "vendored_sha256": "453008bc700c5ebdd9b2515ee7a04ba8928e786767b91ea31c48201661554219"
+      },
+      "app/robo_jepa/robo_jepa/models/utils/modules.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/modules.py",
+        "source_sha256": "a697240002731cdb9359ea6a6e770d12b29071f8fcefb4789329ecef5d032eb8",
+        "vendored_sha256": "f3dd9c7dc34124a0bfcd7ff889efc957f52a70d450bf624f7881fd2a8aa57aa9"
+      },
+      "app/robo_jepa/robo_jepa/models/utils/attention.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/attention.py",
+        "source_sha256": "610cf602d5eed007d459e654984271b0dd814e731341b362b347d927046be5c6",
+        "vendored_sha256": "7f2e95c73d677db235c14f49facaace3bcfd7019297ddfe98a97f3f35147d96e"
+      },
+      "app/robo_jepa/robo_jepa/models/utils/pos_embs.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/pos_embs.py",
+        "source_sha256": "bc789341c4a1ce7204f97c714ee762bc4a98a9048584863700c512f21665ae12",
+        "vendored_sha256": "bc789341c4a1ce7204f97c714ee762bc4a98a9048584863700c512f21665ae12"
+      },
+      "app/robo_jepa/robo_jepa/models/utils/xformer_utils.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/xformer_utils.py",
+        "source_sha256": "970bc0c9b0c24a402ab56329b30a9156949fbb69f3d2be9cfb8e6043f7e903ea",
+        "vendored_sha256": "970bc0c9b0c24a402ab56329b30a9156949fbb69f3d2be9cfb8e6043f7e903ea"
+      },
+      "src/utils/tensors.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/robojepa/tensors.py",
+        "source_sha256": "b8d2edc7a9dbe2eda13e517e112bbacf47e3263d4ed120987b5ca2fd17d5379b",
+        "vendored_sha256": "b8d2edc7a9dbe2eda13e517e112bbacf47e3263d4ed120987b5ca2fd17d5379b"
+      }
+    },
+    "compatibility_changes": [
+      "relative imports",
+      "Compile flex attention lazily only when that backend is selected; SDPA math unchanged."
+    ]
+  },
+  "FlowR2A": {
+    "commit": "f4231a2ca12db9127e6b3712e33a60ee3ff2ebd9",
+    "files": {
+      "navsim/agents/flowr2a/decoder_modules.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/flowr2a/decoder_modules.py",
+        "source_sha256": "ed8d360e2d4b00e49b7ca78c9f03b0fd7c993de59ed05bcd24a76297edfef771",
+        "vendored_sha256": "aa37313cec542d588ee176bcf4c5e116105d6b3ca0958457c7d3178dfdf70456"
+      },
+      "navsim/agents/flowr2a/reward_encoders.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/flowr2a/reward_encoders.py",
+        "source_sha256": "be2e650dd7bebae4b1faedcfc4a783c695b8d603feca5136c1a2c3e8540844c8",
+        "vendored_sha256": "be2e650dd7bebae4b1faedcfc4a783c695b8d603feca5136c1a2c3e8540844c8"
+      },
+      "navsim/agents/flowr2a/modules/blocks.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/flowr2a/modules/blocks.py",
+        "source_sha256": "7aa02b462930703927602b0f3b1ad7649e612b59c435570f9884ac844b965ef0",
+        "vendored_sha256": "7aa02b462930703927602b0f3b1ad7649e612b59c435570f9884ac844b965ef0"
+      }
+    },
+    "extracted_methods": {
+      "source": "/home/scratch.siruiw_gpu/ykl/code/references/FlowR2A/navsim/agents/flowr2a/flowr2a_model.py",
+      "methods": [
+        "norm_odo",
+        "denorm_odo",
+        "_sample_timesteps",
+        "generate_drop_mask",
+        "create_inference_rewards",
+        "_index_reward_emb",
+        "_merge_reward_emb",
+        "inference"
+      ],
+      "file": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/flowr2a/methods.py",
+      "sha256": "d5739852c65f7b79bc440c1c95d0c46505acf5abd876be58c23ba838ef25bbce"
+    },
+    "adaptations": [
+      "relative imports; exact AST-extracted normalization and CFG sampling methods",
+      "Native 9 scalar score labels, array rewards disabled via released constructor option",
+      "FP16 encoder with BF16 flow arithmetic on Hopper",
+      "32 native planner anchors instead of robot/external planner weights",
+      "Matched 8-pose native simulation targets instead of misusing 40-pose cached vocabulary rewards"
+    ]
+  },
+  "World4Scorer": {
+    "commit": "7814310e0bd65c6e21f06b81eedfec2ac9a06aa9",
+    "files": {
+      "navsim/agents/drivoR/shared_future_predictor.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/world4scorer/shared_future_predictor.py",
+        "source_sha256": "57381fc7fa1c036832d8dbebc921e1c3ab5b24f4c7b3c6b66b72ec407e69bf2e",
+        "vendored_sha256": "57381fc7fa1c036832d8dbebc921e1c3ab5b24f4c7b3c6b66b72ec407e69bf2e"
+      },
+      "navsim/agents/drivoR/transformer_decoder.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/world4scorer/transformer_decoder.py",
+        "source_sha256": "06207e844e801a6d8c16ccbcb7194d9c039cd13567f7b3b6b8ab0b3633ffe43f",
+        "vendored_sha256": "06207e844e801a6d8c16ccbcb7194d9c039cd13567f7b3b6b8ab0b3633ffe43f"
+      },
+      "navsim/agents/drivoR/timm_layers.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/world4scorer/timm_layers.py",
+        "source_sha256": "67ee3646479af7166aedb821d57f72960e67a95cfd91b6a4411b2fa1719aad11",
+        "vendored_sha256": "67ee3646479af7166aedb821d57f72960e67a95cfd91b6a4411b2fa1719aad11"
+      },
+      "navsim/agents/drivoR/layers/utils/mlp.py": {
+        "destination": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/world4scorer/layers/utils/mlp.py",
+        "source_sha256": "34fcc55770aaace06f3bf89049b3ebe28c844c5c675f3736209cd93c73153a96",
+        "vendored_sha256": "34fcc55770aaace06f3bf89049b3ebe28c844c5c675f3736209cd93c73153a96"
+      }
+    },
+    "adaptations": [
+      "Complete unchanged shared predictor and decoder; adapters use the existing JEPA encoder, nine NAVSIM-v2 labels and 1-second factual feature target. No DINO weights."
+    ]
+  },
+  "CLOVER": {
+    "commit": "6aba8b7b08a6b2cdba1ecee9325e51a544dd64c3",
+    "files": {},
+    "extracted_methods": {
+      "source_files": [
+        {
+          "file": "navsim/agents/clover/layers/losses/drivor_stage2_vector_pareto_loss.py",
+          "source_sha256": "fe73174e957adad35c0037c0a68ad3fe67dc7d10f7baf52724740c685b538f93",
+          "methods": [
+            "_pareto_indices",
+            "_build_teacher_pareto_set"
+          ]
+        },
+        {
+          "file": "navsim/agents/clover/layers/losses/drivor_loss.py",
+          "source_sha256": "a75c622927b8f3461ae3e0427b331edefb6b46d529abe1f649e20ee36f1f1f41",
+          "methods": [
+            "multi_expert_coverage_loss"
+          ]
+        }
+      ],
+      "file": "navsim_v2/navsim/agents/drive_jepa_perception_based/robo_flow/vendor/clover/methods.py",
+      "sha256": "40933f783d903813f5e9498006fd0fdf7cbf472724b3229e57eb90560d85afd8"
+    },
+    "adaptations": [
+      "EMA downstream teacher uses shared detached scene features, not a second encoder.",
+      "Joint training with warmup and true-evaluator safeguards instead of the preview alternating schedule.",
+      "Native generator stability and exact-label flow distillation preserve 32 deployed candidates."
+    ]
+  }
+}

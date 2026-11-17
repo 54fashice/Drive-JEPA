@@ -1,0 +1,26 @@
+_target_: navsim.agents.drive_jepa_perception_based.robo_flow.agent.RoboFlowAgent
+_convert_: all
+config:
+  _target_: navsim.agents.drive_jepa_perception_based.robo_flow.config.RoboFlowConfig
+  _convert_: all
+  rollout_steps: 2
+  rollout_width: 512
+  rollout_depth: 12
+  reward_flow_enabled: true
+  reward_flow_anchor_count: 16
+  sub_score_weight: 1.0
+  final_score_weight: 1.0
+  outcome_layers: 4
+  outcome_visual_weight: 0.1
+  bank_score_weight: 1.0
+  coverage_weight: 0.25
+  distill_weight: 0.25
+  distill_stability_weight: 0.05
+  distill_ema_momentum: 0.99
+  distill_warmup_epochs: 2
+  distill_ramp_epochs: 2
+  distill_min_score: 0.7
+  distill_max_score_error: 0.15
+  distill_enrichment_margin: 0.0
+checkpoint_path: ''
+lr: 0.0001
