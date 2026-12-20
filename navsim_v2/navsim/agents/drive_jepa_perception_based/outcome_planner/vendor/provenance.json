@@ -1,0 +1,63 @@
+{
+  "maneuverflow": {
+    "repository": "ManeuverFlow",
+    "commit": "738ac91138bf033e0a7de312310fd1f1d946478b",
+    "files": {
+      "ecfr.py": {
+        "source": "/home/scratch.siruiw_gpu/ykl/code/references/ManeuverFlow/navsim/agents/maneuverflow/ecfr.py",
+        "original_sha256": "3b58cae760f9a557fe8c815bdaf6d5fb8c4294a8b100366fb6dffdc46f5214df",
+        "adapted_sha256": "3b58cae760f9a557fe8c815bdaf6d5fb8c4294a8b100366fb6dffdc46f5214df"
+      },
+      "frenet_geometry.py": {
+        "source": "/home/scratch.siruiw_gpu/ykl/code/references/ManeuverFlow/navsim/agents/maneuverflow/frenet_geometry.py",
+        "original_sha256": "54feb4e07128e7324d33257cbf6a2047288c2f015fc5bffe77894e45cfaa16a6",
+        "adapted_sha256": "54feb4e07128e7324d33257cbf6a2047288c2f015fc5bffe77894e45cfaa16a6"
+      },
+      "trajectory_codec.py": {
+        "source": "/home/scratch.siruiw_gpu/ykl/code/references/ManeuverFlow/navsim/agents/maneuverflow/trajectory_codec.py",
+        "original_sha256": "1ca174b6d3ebc3c50af964d4365bb23e67ca54634ae38da13d891314d5a0f545",
+        "adapted_sha256": "1ca174b6d3ebc3c50af964d4365bb23e67ca54634ae38da13d891314d5a0f545"
+      }
+    },
+    "adaptations": [
+      "ECFR, Frenet geometry, and trajectory codec copied without structural simplification."
+    ],
+    "repository_url": "https://github.com/wyh-autonomy/maneuverflow"
+  },
+  "sparsedrive": {
+    "repository": "SparseDriveV2",
+    "commit": "696ef77924eb9e0a4b4047d013a50e9854bfa026",
+    "files": {
+      "blocks.py": {
+        "source": "/home/scratch.siruiw_gpu/ykl/code/references/SparseDriveV2/navsim/agents/sparsedrive/blocks.py",
+        "original_sha256": "ad1cc14516a8474fadbe5e3006340d55caad032d1126292828e9ac758493aeba",
+        "adapted_sha256": "d352859087007b85cfd009acb8d69127cf3163d50fed93b2f91f214d29d06766"
+      },
+      "custom_decoder.py": {
+        "source": "/home/scratch.siruiw_gpu/ykl/code/references/SparseDriveV2/navsim/agents/sparsedrive/custom_decoder.py",
+        "original_sha256": "a1e69bde051e14e4fdc539f9043626c5e36f015d5d1c416d113e35b854aab1e3",
+        "adapted_sha256": "06bd0b33fac0d701697c1ab97358ffbbedc28ee84d90c2a562cdcd5b355844b6"
+      }
+    },
+    "adaptations": [
+      "Single observed front-view ViT grid; corrected crop/resize projection.",
+      "Retain official path/velocity attention, geometric aggregation, and trajectory reconditioning.",
+      "Use official CUDA aggregation and SDPA with no attention weight materialization.",
+      "Lazy broadcast/gather of the full vocabulary; supervision moved to driving adapter.",
+      "Activation checkpointing; expose intermediate logits for matched real simulator labels.",
+      "Chunk independent anchors before point reduction to avoid the official CUDA int32 index overflow at batch 32; identical operator and network."
+    ],
+    "cuda_sources": {
+      "ops/__init__.py": "39c55c751adde53844925bcd779bfc24197646b8d7f66410861ed05e886e9ce7",
+      "ops/deformable_aggregation.py": "bd3e98f973976f39700a392f95ebf809254fa2a248abffeb602ad56ab521fb49",
+      "ops/setup.py": "f9f2b73cbe554aafd8bda307198c94e774ad390038e8e65a372f91a9a90b20ef",
+      "ops/src/deformable_aggregation.cpp": "f26a08d2bcc51ae45cae96f5719178d67ef25f806124fb6f36ed8dfdc004a5a0",
+      "ops/src/deformable_aggregation_cuda.cu": "7e67e187d98a7c48c3353d048ef766af68f0f863f86aff9191de73637dd78629",
+      "ops/src/deformable_aggregation_cuda_ori.cu": "1ff4729853f8c855aca2f44d59080a93f0aee3b65f1b047cd2dc7bfa469bf0d4",
+      "ops/src/deformable_aggregation_ori.cpp": "925cc48e13668f968c7d8ede6063157db467aa985ca52acaaa9b0a4c78933167",
+      "ops/src/deformable_aggregation_with_depth.cpp": "b8117286b86b1d464dc7c52d5c477a954b7a537bafec2ecd76881c72ff1c72f5",
+      "ops/src/deformable_aggregation_with_depth_cuda.cu": "9f23dc671a4a0e9a97babf486f620d3fa3eb5386f10d4947484cb7d7b0027d89"
+    },
+    "repository_url": "https://github.com/swc-17/SparseDriveV2"
+  }
+}

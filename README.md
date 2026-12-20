@@ -24,6 +24,7 @@ Distillation for End-to-End Driving</h1>
 - [Cache features](#cache-features)
 - [Training](#training)
 - [Evaluation](#evaluation)
+- [Outcome planner on NAVSIM v2.2](#outcome-planner-on-navsim-v22)
 - [Citation](#citation)
 - [Acknowledgements](#acknowledgements)
 
@@ -118,6 +119,19 @@ You can use either the pretrained weights under $NAVSIM_EXP_ROOT/Drive-JEPA-cach
 bash scripts/evaluation/eval_drive_jepa_perception_based.sh
 # Or bash scripts/evaluation/eval_drive_jepa_perception_free.sh
 ```
+
+## Outcome planner on NAVSIM v2.2
+
+The outcome planner retrieves path and velocity candidates, refines them using predicted outcomes, and scores both the original and refined trajectories. It runs the default sequential selection on all 12,146 NAVSIM v2.2 test scenes.
+
+| Planner | Test EPDMS |
+| --- | ---: |
+| RoboFlow baseline | 91.46 |
+| Outcome planner | **91.65 (+0.19)** |
+
+Training ran for 20 epochs. The best validation score was **86.94** at epoch 18 (`best_epoch=17.ckpt`, zero-based). The run initialized the encoder from `vitl_merge_3dataset_e50.pt` and resumed in BF16 after epoch 13.
+
+See the [outcome planner design and training entry points](docs/outcome_planner_design.rst) for setup and implementation details.
 
 ## Citation
 

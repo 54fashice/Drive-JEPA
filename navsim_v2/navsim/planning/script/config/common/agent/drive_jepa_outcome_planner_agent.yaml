@@ -1,0 +1,7 @@
+_target_: navsim.agents.drive_jepa_perception_based.outcome_planner.agent.OutcomePlannerAgent
+_convert_: all
+config:
+  _target_: navsim.agents.drive_jepa_perception_based.outcome_planner.config.OutcomePlannerConfig
+  _convert_: all
+checkpoint_path: ''
+lr: 0.0001

@@ -173,6 +173,10 @@ def main(cfg: DictConfig) -> None:
             from navsim.agents.drive_jepa_perception_based.robo_flow.audit import audit_datasets
             audit_datasets(train_data, val_data, Path(cfg.output_dir)/'data_audit.json')
 
+    prepare = getattr(agent, 'prepare_datasets', None)
+    if prepare is not None:
+        train_data, val_data = prepare(train_data, val_data)
+
     print("Building Datasets")
     train_dataloader = DataLoader(train_data, **cfg.dataloader.params, shuffle=True, drop_last=True)
     print(f"Num training samples: {len(train_data)}")
